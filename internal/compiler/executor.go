@@ -37,6 +37,9 @@ type OrderedCommitFunc[O any] func(context.Context, OrderedWorkResult[O]) error
 type OrderedExecutorOptions struct {
 	// WorkerLimit controls the number of worker goroutines. Zero means one.
 	WorkerLimit int
+	// StageAll waits for every worker to succeed before promoting any result.
+	// Use it when a later decision failure must not leave an earlier item live.
+	StageAll bool
 }
 
 // RunOrderedWork runs work items with bounded goroutines, then commits the
@@ -131,6 +134,36 @@ func RunOrderedWork[I, O any](
 		wg.Wait()
 		close(results)
 	}()
+
+	if opts.StageAll {
+		staged := make(map[int]orderedWorkerResult[I, O], len(ordered))
+		for result := range results {
+			staged[result.position] = result
+		}
+		if err := getFirstErr(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, queued := range ordered {
+			result, ok := staged[queued.position]
+			if !ok {
+				return fmt.Errorf("ordered executor: missing staged result for sequence %d", queued.item.Sequence)
+			}
+			if result.err != nil {
+				return result.err
+			}
+			if err := commit(ctx, OrderedWorkResult[O]{
+				Sequence: result.item.Sequence,
+				TaskID:   result.item.TaskID,
+				Output:   result.output,
+			}); err != nil {
+				return fmt.Errorf("commit ordered work sequence %d: %w", result.item.Sequence, err)
+			}
+		}
+		return nil
+	}
 
 	byPosition := make(map[int]orderedWorkerResult[I, O], len(ordered))
 	nextCommitIndex := 0

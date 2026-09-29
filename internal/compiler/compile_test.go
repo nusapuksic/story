@@ -29,6 +29,8 @@ func buildTestProject(t *testing.T) (*project.Project, *store.Store) {
 	if err != nil {
 		t.Fatalf("project.Init: %v", err)
 	}
+	// Keep general compiler fixtures serial; concurrency tests opt in explicitly.
+	p.Config.Compile.SceneCardWorkers = 1
 
 	// Create one chapter with two paragraphs and a scene break.
 	ch := &manuscript.Chapter{
@@ -274,6 +276,35 @@ func TestCompileSceneCardsWithFakeProvider(t *testing.T) {
 	if len(refs) != 2 {
 		t.Fatalf(`theme refs = %d, want 2: %#v`, len(refs), refs)
 	}
+}
+
+func TestCompileSceneCardsUsesConfiguredBoundedConcurrencyAndOrderedCommits(t *testing.T) {
+	p, st := buildTestProject(t)
+	p.Config.Compile.SceneCardWorkers = 2
+
+	if _, err := compiler.Compile(context.Background(), p, st, compiler.Options{Layer: compiler.LayerScenes}); err != nil {
+		t.Fatalf("compile scenes: %v", err)
+	}
+
+	fake := &fakeProvider{
+		response:      `{"title":"Scene","summary":"A scene.","evidence":[]}`,
+		generateDelay: 40 * time.Millisecond,
+	}
+	result, err := compiler.Compile(context.Background(), p, st, compiler.Options{
+		Layer:              compiler.LayerSceneCards,
+		ExtractionProvider: fake,
+		ExtractionModel:    "fake-model",
+	})
+	if err != nil {
+		t.Fatalf("compile scene-cards: %v", err)
+	}
+	if result.CardsBuilt != 2 {
+		t.Fatalf("CardsBuilt = %d, want 2", result.CardsBuilt)
+	}
+	if got := fake.maxGenerateConcurrency(); got != 2 {
+		t.Fatalf("max provider concurrency = %d, want 2", got)
+	}
+	assertRunCommitLogSequences(t, p, result.RunID, compiler.LayerSceneCards, []int{0, 1})
 }
 
 func TestCompileSceneCardsKeepsSuccessfulFullChapterScene(t *testing.T) {
@@ -1215,6 +1246,8 @@ func buildTestProjectWithChapters(t *testing.T, specs []compileTestChapter) (*pr
 	if err != nil {
 		t.Fatalf("project.Init: %v", err)
 	}
+	// Keep general compiler fixtures serial; concurrency tests opt in explicitly.
+	p.Config.Compile.SceneCardWorkers = 1
 
 	toc := manuscript.TOC{Version: 1}
 	for i, spec := range specs {
@@ -1312,6 +1345,41 @@ func TestCompileSummariesSendsChaptersOneAtATime(t *testing.T) {
 	}
 	if strings.Contains(secondPrompt, chapterOneText) {
 		t.Fatalf("second chapter prompt contains chapter one text: %s", secondPrompt)
+	}
+}
+
+func TestCompileChapterSummarySkipsBookSummaryPrerequisites(t *testing.T) {
+	p, st := buildTestProject(t)
+	paragraphs, err := st.ParagraphsByChapter("ch-0001")
+	if err != nil {
+		t.Fatalf("ParagraphsByChapter: %v", err)
+	}
+
+	fake := &fakeProvider{response: `{"summary":"A chapter summary.","evidence":["` + paragraphs[0].ID + `"]}`}
+	var events []compiler.ProgressEvent
+	result, err := compiler.Compile(context.Background(), p, st, compiler.Options{
+		Layer:              compiler.LayerSummaries,
+		ChapterID:          "ch-0001",
+		ExtractionProvider: fake,
+		ExtractionModel:    "fake-model",
+		Progress: func(event compiler.ProgressEvent) {
+			events = append(events, event)
+		},
+	})
+	if err != nil {
+		t.Fatalf("compile chapter summary: %v", err)
+	}
+	if result.SummariesBuilt != 1 {
+		t.Fatalf("SummariesBuilt = %d, want 1", result.SummariesBuilt)
+	}
+	if len(fake.requests) != 1 {
+		t.Fatalf("Generate calls = %d, want 1", len(fake.requests))
+	}
+	for _, event := range events {
+		switch event.Layer {
+		case compiler.LayerEntities, compiler.LayerCharacterIdentities, compiler.LayerPrincipals:
+			t.Fatalf("chapter-only summary ran prerequisite layer %q", event.Layer)
+		}
 	}
 }
 

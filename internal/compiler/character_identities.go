@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
@@ -119,6 +120,208 @@ type stagedCharacterIdentitiesPayload struct {
 	Snapshot CharacterIdentitiesSnapshotRecord `json:"snapshot"`
 }
 
+const characterIdentityDecisionTemplateVersion = "character-identity-pairs-v1"
+
+func decideCharacterIdentities(ctx context.Context, p *project.Project, input characterIdentityInput, current []CharacterIdentityRecord, client decision.Decider, model string, prov provider.Provider, textModel string, generation CharacterIdentityGeneration, run *Run) ([]CharacterIdentityRecord, error) {
+	entities := input.SourceEntities
+	parent := make([]int, len(entities))
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(i int) int {
+		for parent[i] != i {
+			i = parent[i]
+		}
+		return i
+	}
+	type pair struct{ a, b int }
+	var pairs []pair
+	for i := range entities {
+		for j := i + 1; j < len(entities); j++ {
+			if identityPairCandidate(entities[i], entities[j], input.SceneCards) {
+				pairs = append(pairs, pair{i, j})
+			}
+		}
+	}
+	approved := map[pair]bool{}
+	typo := map[pair]bool{}
+	answeringModel := ""
+	for start := 0; start < len(pairs); start += 2 {
+		end := start + 2
+		if end > len(pairs) {
+			end = len(pairs)
+		}
+		batch := pairs[start:end]
+		state := make([]map[string]any, 0, len(batch))
+		questions := map[string]decision.Question{}
+		for n, p := range batch {
+			a, b := entities[p.a], entities[p.b]
+			state = append(state, map[string]any{"pair": n, "a": a.CanonicalName, "a_aliases": a.Aliases, "a_scenes": limitedDecisionScenes(a.EvidenceScenes), "a_context": identitySceneSummary(a, input.SceneCards), "b": b.CanonicalName, "b_aliases": b.Aliases, "b_scenes": limitedDecisionScenes(b.EvidenceScenes), "b_context": identitySceneSummary(b, input.SceneCards)})
+			questions[fmt.Sprintf("identity_%d", n)] = decision.Question{Type: "choice", Instructions: fmt.Sprintf("Are the two named characters in pair %d one story identity?", n), Criteria: map[string]string{"same": "same person or character", "different": "different people or characters", "uncertain": "evidence insufficient"}}
+			questions[fmt.Sprintf("typo_%d", n)] = decision.Question{Type: "choice", Instructions: fmt.Sprintf("Does pair %d include a misspelled name?", n), Criteria: map[string]string{"typo": "one spelling is a likely typo", "variant": "legitimate names or aliases", "uncertain": "evidence insufficient"}}
+		}
+		taskID := ids.NewTaskID()
+		req := decision.Request{Model: model, State: state, Questions: questions}
+		resp, timing, err := decideWithAudit(ctx, run, taskID, client, req)
+		status, msg := TaskStatusCompleted, ""
+		if err != nil {
+			status, msg = TaskStatusFailed, err.Error()
+		}
+		recordCharacterIdentityTask(run, taskID, characterIdentityTaskType, status, characterIdentityDecisionTemplateVersion, msg, timing)
+		if errors.Is(err, decision.ErrStateTruncated) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("character identity decision: %w", err)
+		}
+		if p != nil && prov != nil {
+			ambiguous := false
+			for n := range batch {
+				a := resp.Answers[fmt.Sprintf("identity_%d", n)]
+				if a.Probabilities[a.Choice] < .95 {
+					ambiguous = true
+					break
+				}
+			}
+			if ambiguous {
+				resp = clarifyDecision(ctx, p, run, taskID, client, req, resp, prov, textModel)
+			}
+		}
+		answeringModel, err = consistentDecisionModel(answeringModel, resp.Model)
+		if err != nil {
+			return nil, fmt.Errorf("character identity decision: %w", err)
+		}
+		for n, p := range batch {
+			answer := resp.Answers[fmt.Sprintf("identity_%d", n)]
+			if answer.Choice == "same" && answer.Probabilities["same"] >= .95 {
+				approved[p] = true
+			}
+			typoAnswer := resp.Answers[fmt.Sprintf("typo_%d", n)]
+			if typoAnswer.Choice == "typo" && typoAnswer.Probabilities["typo"] >= .95 {
+				typo[p] = true
+			}
+		}
+	}
+	// Require every cross-group pair to be directly endorsed. Unjudged and
+	// uncertain relationships cannot become merges through transitive chains.
+	for _, p := range pairs {
+		if !approved[p] {
+			continue
+		}
+		ra, rb := find(p.a), find(p.b)
+		if ra == rb {
+			continue
+		}
+		conflict := false
+		for i := range entities {
+			if find(i) != ra {
+				continue
+			}
+			for j := range entities {
+				if find(j) != rb {
+					continue
+				}
+				a, b := i, j
+				if a > b {
+					a, b = b, a
+				}
+				if !approved[pair{a, b}] {
+					conflict = true
+					break
+				}
+			}
+			if conflict {
+				break
+			}
+		}
+		if !conflict {
+			parent[rb] = ra
+		}
+	}
+	groups := map[int][]int{}
+	generation.Model = answeringModel
+	for i := range entities {
+		groups[find(i)] = append(groups[find(i)], i)
+	}
+	roots := make([]int, 0, len(groups))
+	for root := range groups {
+		roots = append(roots, root)
+	}
+	sort.Ints(roots)
+	records := make([]CharacterIdentityRecord, 0, len(roots))
+	for _, root := range roots {
+		members := groups[root]
+		var sourceIDs, aliases []string
+		var variants []CharacterVariantRecord
+		name := entities[members[0]].CanonicalName
+		for _, i := range members {
+			e := entities[i]
+			sourceIDs = append(sourceIDs, e.EntityID)
+			aliases = append(aliases, e.Aliases...)
+			if i != members[0] {
+				aliases = append(aliases, e.CanonicalName)
+			}
+		}
+		for _, p := range pairs {
+			if !typo[p] {
+				continue
+			}
+			if find(p.a) != root || find(p.b) != root {
+				continue
+			}
+			e := entities[p.b]
+			variants = append(variants, CharacterVariantRecord{Type: CharacterVariantPossibleTypo, Value: e.CanonicalName, SourceEntityID: e.EntityID, Evidence: limitedDecisionScenes(e.EvidenceScenes)})
+		}
+		aliases = dedupeStringsExcluding(aliases, name)
+		sourceIDs = sortedCleanStrings(sourceIDs)
+		records = append(records, CharacterIdentityRecord{RecordType: "character_identity", CharacterID: existingCharacterIdentityID(current, sourceIDs), SourceEntityIDs: sourceIDs, CanonicalName: name, Aliases: aliases, Variants: variants, Generation: generation, Status: "generated"})
+	}
+	sort.SliceStable(records, func(i, j int) bool { return records[i].CharacterID < records[j].CharacterID })
+	return records, nil
+}
+
+func limitedDecisionScenes(values []string) []string {
+	if len(values) > 3 {
+		return values[:3]
+	}
+	return values
+}
+func identityPairCandidate(a, b characterIdentitySource, scenes []characterIdentityScene) bool {
+	if strings.EqualFold(a.CanonicalName, b.CanonicalName) || likelyNamePair(normalizeEntitySurface(a.CanonicalName), normalizeEntitySurface(b.CanonicalName)) {
+		return true
+	}
+	for _, alias := range a.Aliases {
+		if strings.EqualFold(alias, b.CanonicalName) {
+			return true
+		}
+	}
+	for _, alias := range b.Aliases {
+		if strings.EqualFold(alias, a.CanonicalName) {
+			return true
+		}
+	}
+	for _, scene := range scenes {
+		summary := strings.ToLower(scene.Summary)
+		if strings.Contains(summary, strings.ToLower(a.CanonicalName)) && strings.Contains(summary, strings.ToLower(b.CanonicalName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func identitySceneSummary(source characterIdentitySource, scenes []characterIdentityScene) string {
+	linked := map[string]bool{}
+	for _, id := range source.EvidenceScenes {
+		linked[id] = true
+	}
+	for _, scene := range scenes {
+		if linked[scene.SceneID] && scene.Summary != "" {
+			return boundedDecisionText(scene.Summary, 120)
+		}
+	}
+	return ""
+}
+
 func compileCharacterIdentities(ctx context.Context, p *project.Project, st *store.Store, chapters []store.ChapterRow, opts Options, cfg sceneDetectConfig, run *Run) (int, error) {
 	if strings.TrimSpace(opts.ChapterID) != "" {
 		return 0, fmt.Errorf("character-identities is a book-level compile layer; --chapter is not supported")
@@ -136,18 +339,26 @@ func compileCharacterIdentities(ctx context.Context, p *project.Project, st *sto
 		return 0, err
 	}
 	prompt := loadCompilerPrompt(p, storyprompts.CharacterIdentities)
-	if !opts.Force && characterIdentitiesSnapshotIsCurrent(currentSnapshot, input.InputHash, opts.ExtractionModel, prompt.Version) {
+	model, version := opts.ExtractionModel, prompt.Version
+	if opts.DecisionClient != nil {
+		model, version = opts.DecisionModel, characterIdentityDecisionTemplateVersion
+	}
+	if !opts.Force && characterIdentitiesSnapshotIsCurrent(currentSnapshot, input.InputHash, model, version) {
 		reportProgress(opts, ProgressEvent{Layer: LayerCharacterIdentities, Stage: "item-skip", Message: "Character identities: already current"})
 		return 0, nil
 	}
-	generation := CharacterIdentityGeneration{RunID: runID(run), Model: opts.ExtractionModel, PromptVersion: prompt.Version, GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
+	generation := CharacterIdentityGeneration{RunID: runID(run), Model: model, PromptVersion: version, GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
 	records := []CharacterIdentityRecord{}
 	if len(input.SourceEntities) > 0 {
-		if opts.ExtractionProvider == nil {
+		if opts.DecisionClient == nil && opts.ExtractionProvider == nil {
 			return 0, errors.New("no LLM provider configured: character identities require an extraction provider; configure [llm] in story.toml")
 		}
 		reportProgress(opts, ProgressEvent{Layer: LayerCharacterIdentities, Stage: "item-start", Message: fmt.Sprintf("Character identities: resolving %d character entities", len(input.SourceEntities))})
-		records, err = extractCharacterIdentities(ctx, p, input, current, opts.ExtractionProvider, opts.ExtractionModel, cfg, prompt, generation, run, opts.Progress)
+		if opts.DecisionClient != nil {
+			records, err = decideCharacterIdentities(ctx, p, input, current, opts.DecisionClient, model, opts.ExtractionProvider, opts.ExtractionModel, generation, run)
+		} else {
+			records, err = extractCharacterIdentities(ctx, p, input, current, opts.ExtractionProvider, opts.ExtractionModel, cfg, prompt, generation, run, opts.Progress)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -162,7 +373,7 @@ func compileCharacterIdentities(ctx context.Context, p *project.Project, st *sto
 		sourceIDs = append(sourceIDs, e.EntityID)
 	}
 	sort.Strings(sourceIDs)
-	snapshot := CharacterIdentitiesSnapshotRecord{RecordType: "character_identities_snapshot", RunID: runID(run), IdentityCount: len(records), SourceEntityCount: len(sourceIDs), SourceEntityIDs: sourceIDs, InputHash: input.InputHash, ArtifactHash: artifactHash, Model: opts.ExtractionModel, PromptVersion: prompt.Version, CommittedAt: time.Now().UTC().Format(time.RFC3339)}
+	snapshot := CharacterIdentitiesSnapshotRecord{RecordType: "character_identities_snapshot", RunID: runID(run), IdentityCount: len(records), SourceEntityCount: len(sourceIDs), SourceEntityIDs: sourceIDs, InputHash: input.InputHash, ArtifactHash: artifactHash, Model: model, PromptVersion: version, CommittedAt: time.Now().UTC().Format(time.RFC3339)}
 	staging, err := optionalRunStagingStore(run)
 	if err != nil {
 		return 0, err

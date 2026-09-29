@@ -72,7 +72,6 @@ type principalCharacter struct {
 	Classification string
 	Role           string
 	Confidence     float64
-	Rationale      string
 }
 
 const paragraphIDPatternSource = `p-[0-9A-HJKMNP-TV-Z]{26}`
@@ -97,6 +96,15 @@ func compileSummaries(
 	idx, err := readSummaryIndex(summariesPath)
 	if err != nil {
 		return 0, err
+	}
+	var principals []principalCharacter
+	var characterRolesHash string
+	if opts.ChapterID == "" {
+		roleModel, roleVersion := summaryRoleProvenance(p, opts)
+		principals, characterRolesHash, err = principalCharactersForBookSummary(p, st, roleModel, roleVersion)
+		if err != nil {
+			return 0, fmt.Errorf("resolve principal characters for book summary: %w", err)
+		}
 	}
 	staging, err := optionalRunStagingStore(run)
 	if err != nil {
@@ -185,10 +193,6 @@ func compileSummaries(
 		return total, nil
 	}
 
-	principals, characterRolesHash, err := principalCharactersForBookSummary(p, st, opts.ExtractionModel)
-	if err != nil {
-		return total, fmt.Errorf("resolve principal characters for book summary: %w", err)
-	}
 	if !opts.Force && chapterSummariesBuilt == 0 && idx.Book != nil && bookSummaryRecordIsCurrent(*idx.Book, bookPromptVersion, characterRolesHash) {
 		return total, nil
 	}
@@ -212,6 +216,13 @@ func compileSummaries(
 	total++
 	reportProgress(opts, ProgressEvent{Layer: LayerSummaries, Stage: "item-complete", Message: "Book summary: completed"})
 	return total, nil
+}
+
+func summaryRoleProvenance(p *project.Project, opts Options) (string, string) {
+	if opts.DecisionClient != nil {
+		return opts.DecisionModel, principalDecisionTemplateVersion
+	}
+	return opts.ExtractionModel, loadCompilerPrompt(p, storyprompts.PrincipalCharacters).Version
 }
 
 func stageSummaryRecord(staging *RunStagingStore, sequence int, taskID, targetID string, record *SummaryRecord) (StagedResultRef, error) {
@@ -868,10 +879,6 @@ func buildBookSummaryPrompt(title string, summaries []SummaryRecord, principals 
 				sb.WriteString("; role: ")
 				sb.WriteString(principal.Role)
 			}
-			if principal.Rationale != "" {
-				sb.WriteString("; rationale: ")
-				sb.WriteString(principal.Rationale)
-			}
 			sb.WriteString("\n")
 		}
 	}
@@ -936,7 +943,7 @@ func validateBookSummaryCoverage(rec *SummaryRecord, chapterIDs []string, princi
 	return nil
 }
 
-func principalCharactersForBookSummary(p *project.Project, st *store.Store, model string) ([]principalCharacter, string, error) {
+func principalCharactersForBookSummary(p *project.Project, st *store.Store, model, promptVersion string) ([]principalCharacter, string, error) {
 	identities, identitySnapshot, err := ReadLatestCharacterIdentities(p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
 	if err != nil {
 		return nil, "", err
@@ -955,12 +962,11 @@ func principalCharactersForBookSummary(p *project.Project, st *store.Store, mode
 	if err != nil {
 		return nil, "", err
 	}
-	loadedPrompt := loadCompilerPrompt(p, storyprompts.PrincipalCharacters)
 	roles, snapshot, err := ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
 	if err != nil {
 		return nil, "", err
 	}
-	if !characterRolesSnapshotIsCurrent(snapshot, input.InputHash, model, loadedPrompt.Version) {
+	if !characterRolesSnapshotIsCurrent(snapshot, input.InputHash, model, promptVersion) {
 		return nil, "", fmt.Errorf("character roles are missing or stale: run 'story compile principals'")
 	}
 	out := make([]principalCharacter, 0, len(roles))
@@ -974,7 +980,6 @@ func principalCharactersForBookSummary(p *project.Project, st *store.Store, mode
 			Classification: role.Classification,
 			Role:           role.Role,
 			Confidence:     role.Confidence,
-			Rationale:      role.Rationale,
 		})
 	}
 	return out, snapshot.ArtifactHash, nil

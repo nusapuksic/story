@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nusapuksic/story/internal/compiler"
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/provider"
 	"github.com/nusapuksic/story/internal/store"
@@ -30,7 +31,7 @@ func newCompileCmd() *cobra.Command {
 		Long: `Compile constructs the story model from the canonical manuscript.
 
 Supported layers:
-  scenes        Detect scene boundaries (explicit + optional LLM proposals)
+  scenes        Detect scene boundaries (explicit + Laya decisions or configured deterministic mode)
   scene-cards   Extract structured scene cards using the configured LLM
   verification  Verify generated scene cards against cited manuscript evidence
   entities      Consolidate entities and scene-scoped occurrences from scene-card signals
@@ -58,6 +59,17 @@ Scene-card extraction retries invalid model output once, retries timeouts with c
 func runCompile(ctx context.Context, layer, chapterID string, force, strictExtraction bool) error {
 	p, err := openProject()
 	if err != nil {
+		return err
+	}
+	decisionClient, err := decision.New(p.Config.Decision)
+	if err != nil {
+		return fmt.Errorf("compile requires [decision] in story.toml: %w", err)
+	}
+	decisionModel, err := decisionClient.CheckReady(ctx, p.Config.Language)
+	if err != nil {
+		return err
+	}
+	if err := checkCompileManifest(p, decisionModel, layer, chapterID, force); err != nil {
 		return err
 	}
 
@@ -96,18 +108,6 @@ func runCompile(ctx context.Context, layer, chapterID string, force, strictExtra
 		return err
 	}
 
-	var verifyProv provider.Provider
-	var verifyModel string
-	if compileNeedsVerificationProvider(layer, verificationMode) {
-		prov, model, provErr := provider.ForRole(p.Config.LLM, "verification")
-		if provErr == nil {
-			verifyProv = prov
-			verifyModel = model
-		} else if !errors.Is(provErr, provider.ErrNoProvider) {
-			return fmt.Errorf("load verification provider: %w", provErr)
-		}
-	}
-
 	sceneCardFailurePolicy := p.Config.Compile.SceneCardFailurePolicy
 	if strictExtraction {
 		sceneCardFailurePolicy = compiler.SceneCardFailurePolicyStrict
@@ -122,17 +122,23 @@ func runCompile(ctx context.Context, layer, chapterID string, force, strictExtra
 		ExtractionProvider:     extractProv,
 		ExtractionModel:        extractModel,
 		VerificationMode:       verificationMode,
-		VerificationProvider:   verifyProv,
-		VerificationModel:      verifyModel,
+		DecisionClient:         decisionClient,
+		DecisionModel:          decisionModel,
 	}
 
 	if !flags.jsonOut {
 		info("Compiling manuscript (layer=%q, chapter=%q, force=%v, strict_extraction=%v, verification_mode=%q)...",
 			layer, chapterID, force, strictExtraction, verificationMode)
 	}
+	if err := beginCompileManifest(p, decisionModel, layer == "" && chapterID == ""); err != nil {
+		return fmt.Errorf("start decision compile manifest: %w", err)
+	}
 
 	result, err := compiler.Compile(ctx, p, st, opts)
 	if err != nil {
+		return err
+	}
+	if err := writeCompileManifest(p, decisionModel, layer == "" && chapterID == ""); err != nil {
 		return err
 	}
 
@@ -337,7 +343,7 @@ func newCompilePrincipalsCmd() *cobra.Command {
 
 func compileNeedsExtractionProvider(layer, sceneDetection string) bool {
 	switch layer {
-	case "", compiler.LayerSceneCards, compiler.LayerEntities, compiler.LayerCharacterIdentities, compiler.LayerPrincipals, compiler.LayerSummaries:
+	case "", compiler.LayerSceneCards, compiler.LayerVerification, compiler.LayerEntities, compiler.LayerCharacterIdentities, compiler.LayerPrincipals, compiler.LayerSummaries:
 		return true
 	case compiler.LayerScenes:
 		return compiler.SceneDetectionUsesModel(sceneDetection)

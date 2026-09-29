@@ -175,6 +175,33 @@ func TestRunOrderedWorkCommitsContiguousPrefixBeforeFailure(t *testing.T) {
 	}
 }
 
+func TestRunOrderedWorkStageAllDoesNotPromoteBeforeEveryDecisionSucceeds(t *testing.T) {
+	boom := errors.New("decision unavailable")
+	items := makeOrderedIntItems(3)
+	var committed []int
+	err := RunOrderedWork(context.Background(), items, OrderedExecutorOptions{WorkerLimit: 1, StageAll: true}, func(ctx context.Context, item OrderedWorkItem[int]) (int, error) {
+		if item.Sequence == 2 {
+			return 0, boom
+		}
+		return item.Input, nil
+	}, func(ctx context.Context, result OrderedWorkResult[int]) error {
+		committed = append(committed, result.Output)
+		return nil
+	})
+	if !errors.Is(err, boom) || len(committed) != 0 {
+		t.Fatalf("StageAll failure: err=%v committed=%v", err, committed)
+	}
+	err = RunOrderedWork(context.Background(), items, OrderedExecutorOptions{WorkerLimit: 2, StageAll: true}, func(ctx context.Context, item OrderedWorkItem[int]) (int, error) {
+		return item.Input, nil
+	}, func(ctx context.Context, result OrderedWorkResult[int]) error {
+		committed = append(committed, result.Output)
+		return nil
+	})
+	if err != nil || !reflect.DeepEqual(committed, []int{0, 1, 2}) {
+		t.Fatalf("StageAll success: err=%v committed=%v", err, committed)
+	}
+}
+
 func TestRunOrderedWorkParentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	started := make(chan struct{})

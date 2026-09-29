@@ -71,7 +71,6 @@ type CharacterRoleContext struct {
 	Classification  string
 	Role            string
 	Confidence      float64
-	Rationale       string
 	Evidence        []CharacterRoleEvidence
 	Status          string
 }

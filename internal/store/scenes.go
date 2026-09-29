@@ -264,6 +264,23 @@ func (s *Store) DeleteScenesForChapter(chapterID string) (retErr error) {
 		}
 	}
 
+	// Entity occurrences also reference scenes. Invalidate the affected chapter's
+	// entity projection before removing its scenes; the entities layer will
+	// rebuild it from the new scene cards later in a full compile.
+	if _, err := tx.Exec(`DELETE FROM occurrences WHERE scene_id IN
+		(SELECT id FROM scenes WHERE chapter_id = ?)`, chapterID); err != nil {
+		return fmt.Errorf("delete entity occurrences for chapter %s: %w", chapterID, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM chapter_entity_snapshots WHERE chapter_id = ?`, chapterID); err != nil {
+		return fmt.Errorf("delete chapter entity snapshot %s: %w", chapterID, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM entities WHERE id NOT IN (SELECT DISTINCT entity_id FROM occurrences)`); err != nil {
+		return fmt.Errorf("delete orphan entities after chapter %s: %w", chapterID, err)
+	}
+	if err := rebuildEntitiesFTSTx(tx); err != nil {
+		return fmt.Errorf("rebuild entity search after chapter %s: %w", chapterID, err)
+	}
+
 	// Remove FTS entries for the affected scene cards.
 	for _, id := range sceneIDs {
 		if _, err := tx.Exec(`DELETE FROM scene_cards_fts WHERE scene_id = ?`, id); err != nil {

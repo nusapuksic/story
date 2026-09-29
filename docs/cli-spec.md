@@ -155,6 +155,7 @@ my-novel/
     scene-extraction.md
     entity-resolution.md
     principal-characters.md
+    decision-questions.md
     record-verification.md
     chapter-summary.md
     book-summary.md
@@ -210,10 +211,18 @@ scene_detection = "hybrid"
 scene_target_count = 0
 scene_max_paragraphs = 0
 scene_card_failure_policy = "retry-fallback"
+scene_card_workers = 4
 verification = true
-verification_mode = "all"
+verification_mode = "selective"
 auto_accept_verified = false
 temperature = 0.1
+
+[decision]
+base_url = "http://127.0.0.1:11435"
+api_key_env = ""
+english_model = "laya:en"
+multilingual_model = "laya:multilingual"
+request_timeout_seconds = 60
 
 # Set maximum_output_tokens to 0 to omit max_tokens and use the provider default.
 [llm]
@@ -241,6 +250,8 @@ provider = "local"
 model = ""
 
 API keys must not be stored directly in story.toml. Remote credentials are referenced through environment variables or operating-system credential storage.
+
+`[decision]` is required for compilation and is independent of the text LLM provider. The compiler chooses `english_model` for `en` language tags and `multilingual_model` for other project languages. Before compilation it checks the Ollaya server and selected installed checkpoint, reporting how to start the server or install the missing checkpoint. It never pulls a model implicitly. An existing project must add this section before compiling.
 
 5.1 Environment configuration
 
@@ -704,6 +715,12 @@ Each scene receives a compact structured record:
   "unresolved": [
     "Why Mara refuses to open the letter"
   ],
+  "claims": [
+    {
+      "statement": "Mara hides Elias's letter without opening it.",
+      "evidence": ["p-..."]
+    }
+  ],
   "evidence": [
     "p-...",
     "p-..."
@@ -716,9 +733,11 @@ Each scene receives a compact structured record:
   "status": "generated"
 }
 
+Scene-card claims are concise factual assertions emitted in the extraction call. Each claim cites only paragraph IDs from that scene. The compiler validates those IDs and assigns no persistent ID to a model-produced claim; its order identifies it within the card. Fallback cards remain generated candidates.
+
 Layer 4: Entities and occurrences
 
-Entity consolidation uses deterministic reverse-index refs from scene-card `entities`, `participants`, `pov`, and `locations` fields. The LLM does not re-extract entities from full chapter prose in this layer; it compresses and cleans up already-extracted scene-card signals into consolidated aliases, scene-scoped occurrences, and optional review flags such as likely typos.
+Entity consolidation uses deterministic reverse-index refs from scene-card `entities`, `participants`, `pov`, and `locations` fields. Code derives candidate name pairs from those signals. Laya decides whether supplied pairs refer to the same entity or a likely typo, using compact scene evidence. Only high-confidence, nonconflicting judgments can merge candidates. The compiler retains source spellings and flags suggested corrections for review.
 
 Entity types:
 
@@ -779,7 +798,7 @@ Entity resolution must preserve ambiguity. Two possible aliases are not merged s
 
 Layer 4a: Character identity resolution
 
-Character identity resolution runs after entity consolidation and before principal character classification. It groups only supplied canonical character entity IDs, preserves aliases and uncertain variants, and writes `model/character_identities.jsonl`; IDs are generated in code as `char-<ULID>` values and reused when a rerun produces the same sorted source-entity set. Invalid model output is rejected and retried without changing accepted artifacts.
+Character identity resolution runs after entity consolidation and before principal character classification. Code supplies cross-chapter candidate pairs and compact linked evidence for Laya to classify. Only confident, nonconflicting same-identity decisions merge the supplied canonical character entity IDs; uncertain variants stay separate. The layer writes `model/character_identities.jsonl`; IDs are generated in code as `char-<ULID>` values and reused when a rerun produces the same sorted source-entity set. Invalid decision output cannot change accepted artifacts.
 
 Layer 4b: Principal character classification
 
@@ -798,22 +817,22 @@ Character role record:
   "classification": "principal",
   "role": "protagonist",
   "confidence": 0.92,
-  "rationale": "Drives the investigation and resolves the central conflict.",
+  "classification_probabilities": {"principal": 0.92, "major_supporting": 0.05, "supporting": 0.02, "minor": 0.01, "uncertain": 0.0},
+  "function_probabilities": {"protagonist": 0.87, "antagonist": 0.02, "deuteragonist": 0.03, "ally": 0.02, "mentor": 0.01, "foil": 0.01, "other": 0.02, "uncertain": 0.02},
   "evidence": [
     {
-      "scene_id": "sc-...",
-      "reason": "Establishes the central goal."
+      "scene_id": "sc-..."
     }
   ],
   "generation": {
     "run_id": "compile-...",
-    "model": "configured-extraction-model",
-    "prompt_version": "principal-characters-v1"
+    "model": "laya:en",
+    "prompt_version": "principal-role-v1"
   },
   "status": "generated"
 }
 
-Every role record must reference an existing resolved character identity, and every source character entity appears in exactly one identity before role classification. Principal records require a rationale and valid scene-scoped evidence; paragraph IDs are optional for this layer. `model/character_roles.jsonl` is the persisted source of truth for downstream principal use. Principal-only views are projections over this artifact and must not contain additional classification logic.
+Every role record must reference an existing resolved character identity, and every source character entity appears in exactly one identity before role classification. Laya chooses bounded prominence and narrative-function labels from book-relative participation and compact scene evidence. Principal records require valid scene-scoped evidence; paragraph IDs are optional for this layer. The confidence and probability fields record the bounded decision result. `model/character_roles.jsonl` is the persisted source of truth for downstream principal use. Principal-only views are projections over this artifact and must not contain additional classification logic.
 
 Layer 5: Narrative records
 
@@ -950,34 +969,16 @@ Boundary precedence:
 
 1. explicit scene-break block;
 2. manually recorded boundary;
-3. LLM-proposed boundary;
+3. Laya-proposed boundary;
 4. chapter end.
 
-For model detection, the LLM receives paragraph IDs and paragraph text and returns only candidate boundaries:
-
-{
-  "boundaries": [
-    {
-      "after_paragraph_id": "p-...",
-      "reason": "location and point-of-view shift",
-      "confidence": 0.86
-    }
-  ]
-}
-
-The model may not rewrite paragraph text or generate paragraph identifiers.
-
-Conflicting boundary proposals from overlapping windows are reconciled by deterministic code using:
-
-* matching paragraph IDs;
-* confidence;
-* explicit-break precedence;
-* proximity tolerance;
-* optional verification pass.
+For model detection, code sends compact pairs of adjacent, complete paragraphs with their existing IDs to Laya. A versioned question asks whether the pair crosses a scene boundary. The model may not rewrite paragraph text or generate paragraph identifiers. Explicit breaks win; an uncertain decision or a pair too large for the checkpoint uses the deterministic fallback. Code reconciles proposals by paragraph ID and threshold without permitting overlapping or out-of-chapter ranges.
 
 10.5 Structured extraction
 
 All extraction calls request JSON matching a versioned schema.
+
+The text LLM extracts scene cards and summaries. It adds concise, paragraph-cited claims during the scene-card call; routine extraction does not add a second text LLM call. Laya performs bounded judgments for boundaries, entity/identity pairs, roles, claim support, and card consistency. Questions concerning one compact state are batched into one `/api/decide` request and calls to the same loaded checkpoint are serialized. Any response reporting truncated state is rejected. Responses are untrusted candidates even when every choice belongs to a fixed label set.
 
 The application must:
 
@@ -989,27 +990,30 @@ The application must:
 6. store the raw response with the run record;
 7. write valid records as candidates.
 
-Invalid model output must never be written as accepted story state. For author-facing scene-card extraction, the default `retry-fallback` policy retries invalid structured output once with validation feedback, retries timed-out scene-card calls with a compact evidence packet, and may write a deterministic fallback scene card for semantic validation failures using only paragraphs from the scene. Incomplete or truncated JSON after retry is recorded as a skipped scene-card marker instead of an accepted fallback card. Oversized full-chapter scenes receive one scene-card attempt; successful cards are kept, while failed initial attempts are recorded as skipped scene-card markers that supersede older cards without entering the live index. Normal terminal compile runs must surface timestamped live progress for selected layers, chapter-level work, and long-running scene-card/summary/entity/verification calls; `--json` output remains machine-readable and is never timestamp-prefixed. When scene detection produces a single scene spanning an entire chapter with enough paragraphs to split, terminal progress and `story compile status` must suggest adding an explicit scene break and rerunning `story compile --layer scenes --chapter <chapter-id> --force`. Recovery events must be surfaced in compile output, `story compile status`, and `.story/runs/<run-id>/summary.json`, including scene ID, chapter ID, recovery action, and a chapter-level regeneration hint. Strict failure is available with `story compile --strict-extraction` or `[compile].scene_card_failure_policy = "strict"`.
+If a template decision remains ambiguous, the text LLM may propose at most four additional typed questions in one call, followed by one more decision call. Code validates their types, option labels, cited IDs, and size before forwarding them. Failure leaves the original result uncertain; it never promotes the candidate. The question templates and custom-question prompt are versioned for provenance and invalidation.
+
+Invalid model output must never be written as accepted story state. For author-facing scene-card extraction, the default `retry-fallback` policy retries invalid structured output once with validation feedback, retries timed-out scene-card calls with a compact evidence packet, and may write a deterministic fallback scene card for semantic validation failures using only paragraphs from the scene. In a decision compile, generated cards must be single JSON objects with nonempty title, summary, paragraph evidence, and 1–4 cited claims; collection wrappers and sparse objects fail validation. Incomplete or truncated JSON after retry is recorded as a skipped scene-card marker instead of an accepted fallback card. Oversized full-chapter scenes receive one scene-card attempt; successful cards are kept, while failed initial attempts are recorded as skipped scene-card markers that supersede older cards without entering the live index. A full decision compile stops after a chapter whose attempted cards all fell back or were skipped. Before verification, it checks that every scene has a card and that the cards contain some participant, POV, or entity signals. This prevents an empty entity pipeline from consuming hours in later summary generation. Normal terminal compile runs must surface timestamped live progress for selected layers, chapter-level work, and long-running scene-card/summary/entity/verification calls; `--json` output remains machine-readable and is never timestamp-prefixed. When scene detection produces a single scene spanning an entire chapter with enough paragraphs to split, terminal progress and `story compile status` must suggest adding an explicit scene break and rerunning `story compile --layer scenes --chapter <chapter-id> --force`. Recovery events must be surfaced in compile output, `story compile status`, and `.story/runs/<run-id>/summary.json`, including scene ID, chapter ID, recovery action, and a chapter-level regeneration hint. Strict failure is available with `story compile --strict-extraction` or `[compile].scene_card_failure_policy = "strict"`.
 
 10.6 Evidence verification
 
-During ordinary full compile, `[compile].verification_mode` selects which generated records enter the verification layer. Supported values are `off`, `recovered`, `selective`, and `all`; `all` is the default. `recovered` verifies recovered scene cards, while `selective` verifies recovered cards plus deterministic suspicious cases such as missing evidence or very short summaries. If `verification_mode` is omitted, legacy `[compile].verification = true` maps to `all` and `false` maps to `off`. `story compile --layer verification` runs the explicit verification layer over all otherwise eligible unverified records regardless of the full-compile mode.
+During ordinary full compile, `[compile].verification_mode` selects which generated records enter the verification layer. Supported values are `off`, `recovered`, `selective`, and `all`; `selective` is the default for newly initialized projects. `recovered` verifies recovered scene cards, while `selective` verifies recovered cards plus deterministic suspicious cases such as missing evidence or very short summaries. If `verification_mode` is omitted, legacy `[compile].verification = true` maps to `all` and `false` maps to `off`. `story compile --layer verification` runs the explicit verification layer over all otherwise eligible unverified records regardless of the full-compile mode.
 
-For every selected generated factual record, a verification task receives:
+For every selected generated scene card, Laya receives each material claim and its cited paragraphs, then a compact card-level consistency packet. Oversized or invalid evidence stays generated and marked for review. A task receives:
 
 * the proposed record;
 * the cited paragraphs;
 * limited neighboring context;
 * the required epistemic classification.
 
-Verification output:
+Verification output includes per-claim support, unsupported, and overstatement probabilities, the answering model, and a card consistency probability. For example:
 
 {
   "supported": true,
   "support_level": "explicit",
-  "epistemic_type": "character_belief",
-  "overstatement": null,
-  "missing_counterevidence": false
+  "epistemic_type": "scene_card",
+  "decision_status": "verified",
+  "consistency_probability": 0.97,
+  "claim_decisions": [{"statement": "Mara hides the letter.", "evidence": ["p-..."], "support_probability": 0.98}]
 }
 
 Verification statuses:
@@ -1019,7 +1023,7 @@ verified
 rejected
 needs_review
 
-A record may be verified automatically but remains distinct from author acceptance.
+A card is verified only when every material claim is sufficiently supported and the card is consistent. Clearly unsupported claims reject the generated card; ambiguous or oversized evidence remains generated with `needs_review`. Laya never grants author acceptance.
 
 10.7 Record status
 
@@ -1094,11 +1098,10 @@ Checks:
 Different roles may use different models:
 
 extraction
-verification
 discussion
 embeddings
 
-All roles may point to the same model in a minimal local setup.
+The legacy `llm.roles.verification` key may still appear in existing configuration, but compile verification uses `[decision]`. The text LLM remains available for bounded custom-question generation when a template decision is ambiguous.
 
 ⸻
 
@@ -1387,7 +1390,7 @@ failed
 skipped
 cancelled
 
-Task records include `started_at`, `finished_at`, and `duration_ms`. Compile prompt transcripts are written before provider calls. Raw response metadata includes finish reason, token counts, content size, empty-content status, and provider-call duration. `summary.json` includes `started_at`, `finished_at`, `wall_clock_duration_ms`, `total_tasks`, `total_provider_calls`, `total_prompt_tokens`, `total_output_tokens`, `total_provider_call_duration_ms`, `max_observed_provider_concurrency`, `task_type_counts`, `retry_tasks`, and `recovery_tasks`. Provider calls remain serial until provider parallelization is explicitly introduced; the observed-concurrency counter is audit telemetry and should remain no higher than 1 in this release.
+Task records include `started_at`, `finished_at`, and `duration_ms`. Compile prompt transcripts are written before provider calls. Raw response metadata includes finish reason, token counts, content size, empty-content status, and provider-call duration. Decision request and response audits also record the question/template version, probabilities, actual answering model, routing, durations, truncation, and fallback or clarification outcomes. `summary.json` includes `started_at`, `finished_at`, `wall_clock_duration_ms`, `total_tasks`, `total_provider_calls`, `total_prompt_tokens`, `total_output_tokens`, `total_provider_call_duration_ms`, `max_observed_provider_concurrency`, `task_type_counts`, `retry_tasks`, `recovery_tasks`, `total_decision_calls`, `total_decision_questions`, `total_decision_call_duration_ms`, and `decision_truncated_responses`. Scene-card provider calls use the bounded `[compile].scene_card_workers` limit (default `4`; legacy omitted/zero values remain serial) and commit in deterministic scene order; decision calls to a loaded checkpoint are serialized.
 
 A run interrupted by process termination can resume:
 
@@ -1409,6 +1412,8 @@ model provider
 model name
 generation settings
 schema version
+
+Decision-dependent snapshots include the selected decision checkpoint and template versions. The compiler stages each affected layer and promotes its complete result only after that layer succeeds. `model/compile-manifest.json` identifies the compatible compile version, selected checkpoint, and template signature covering decision questions and scene-card extraction instructions. Existing compiled manuscripts without a compatible manifest, or whose checkpoint or template signature changes, require one full `story compile --force`; partial compiles are blocked until it succeeds. This rebuild does not alter canonical manuscript text or paragraph IDs.
 
 ⸻
 

@@ -18,6 +18,7 @@ const (
 	CharacterIdentities = "character-identities.md"
 	PrincipalCharacters = "principal-characters.md"
 	RecordVerification  = "record-verification.md"
+	DecisionQuestions   = "decision-questions.md"
 	ChapterSummary      = "chapter-summary.md"
 	BookSummary         = "book-summary.md"
 	CondenseEvidence    = "condense-evidence.md"
@@ -65,11 +66,14 @@ Return only valid JSON matching the requested schema. Do not add commentary outs
 Use only paragraph IDs that appear in the provided input. Do not invent identifiers.`,
 	},
 	SceneExtraction: {
-		version: "scene-extraction-v1",
+		version: "scene-extraction-v2",
 		body: `You are a literary analyst extracting structured scene cards from manuscript excerpts.
 Return only valid JSON matching the requested schema. Do not add commentary outside the JSON object.
 Cite only paragraph IDs that appear in the provided input.
-Omit unsupported fields rather than guessing.`,
+Omit unsupported fields rather than guessing.
+Include 1-4 concise atomic factual claims in "claims": [{"statement":"...","evidence":["p-..."]}].
+Each material factual statement in the title and summary must be represented by a claim.
+Each claim must cite the supplied paragraph IDs that directly support it; do not invent citations.`,
 	},
 	EntityResolution: {
 		version: "entity-resolution-v2",
@@ -101,6 +105,15 @@ Do not force a fixed number of principal characters.`,
 Return only valid JSON matching the requested schema. Do not add commentary outside the JSON object.
 Distinguish explicit fact, reasonable inference, narrator fact, and character belief.
 Mark records unsupported when the citations do not directly support the proposed statements.`,
+	},
+	DecisionQuestions: {
+		version: "decision-questions-v1",
+		body: `You write a small set of follow-up questions for a bounded decision model.
+Return only JSON: {"questions":{"custom_name":{"type":"choice|noul","instructions":"...","criteria":...}}}.
+Use at most four questions. Every question must be answerable only from the supplied state.
+Use only option labels and evidence identifiers already supplied in the input.
+Do not introduce facts, entities, citations, or candidate identifiers.
+Questions must probe uncertainty in the first decision; they do not decide the answer themselves.`,
 	},
 	ChapterSummary: {
 		version: "chapter-summary-v1",

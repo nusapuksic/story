@@ -2,21 +2,27 @@ package compiler_test
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	"github.com/nusapuksic/story/internal/provider"
 )
 
 // fakeProvider implements provider.Provider using a fixed response string.
 type fakeProvider struct {
-	response     string
-	responses    []string
-	finishReason string
-	promptTokens int
-	outputTokens int
-	err          error
-	errors       []error
-	requests     []provider.GenerationRequest
-	responseFunc func(provider.GenerationRequest, int) string
+	mu            sync.Mutex
+	response      string
+	responses     []string
+	finishReason  string
+	promptTokens  int
+	outputTokens  int
+	err           error
+	errors        []error
+	requests      []provider.GenerationRequest
+	responseFunc  func(provider.GenerationRequest, int) string
+	generateDelay time.Duration
+	active        int
+	maxActive     int
 }
 
 func (f *fakeProvider) Health(_ context.Context) error { return f.err }
@@ -27,27 +33,47 @@ func (f *fakeProvider) Capabilities(_ context.Context, _ string) (provider.Capab
 	return provider.Capabilities{Chat: true, JSONMode: true}, f.err
 }
 func (f *fakeProvider) Generate(_ context.Context, req provider.GenerationRequest) (provider.GenerationResponse, error) {
+	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	idx := len(f.requests) - 1
+	response := f.response
+	responses := append([]string(nil), f.responses...)
+	responseFunc := f.responseFunc
+	err := f.err
+	errs := append([]error(nil), f.errors...)
+	f.active++
+	if f.active > f.maxActive {
+		f.maxActive = f.active
+	}
+	delay := f.generateDelay
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.active--
+		f.mu.Unlock()
+	}()
 
-	content := f.response
-	if f.responseFunc != nil {
-		content = f.responseFunc(req, idx)
-	} else if len(f.responses) > 0 {
-		responseIdx := idx
-		if responseIdx >= len(f.responses) {
-			responseIdx = len(f.responses) - 1
-		}
-		content = f.responses[responseIdx]
+	if delay > 0 {
+		time.Sleep(delay)
 	}
 
-	err := f.err
-	if len(f.errors) > 0 {
-		errIdx := idx
-		if errIdx >= len(f.errors) {
-			errIdx = len(f.errors) - 1
+	content := response
+	if responseFunc != nil {
+		content = responseFunc(req, idx)
+	} else if len(responses) > 0 {
+		responseIdx := idx
+		if responseIdx >= len(responses) {
+			responseIdx = len(responses) - 1
 		}
-		err = f.errors[errIdx]
+		content = responses[responseIdx]
+	}
+
+	if len(errs) > 0 {
+		errIdx := idx
+		if errIdx >= len(errs) {
+			errIdx = len(errs) - 1
+		}
+		err = errs[errIdx]
 	}
 
 	return provider.GenerationResponse{
@@ -56,6 +82,12 @@ func (f *fakeProvider) Generate(_ context.Context, req provider.GenerationReques
 		PromptTokens: f.promptTokens,
 		OutputTokens: f.outputTokens,
 	}, err
+}
+
+func (f *fakeProvider) maxGenerateConcurrency() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxActive
 }
 func (f *fakeProvider) Embed(_ context.Context, _ provider.EmbeddingRequest) (provider.EmbeddingResponse, error) {
 	return provider.EmbeddingResponse{}, f.err

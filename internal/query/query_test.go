@@ -210,7 +210,6 @@ func TestAskCharacterInventoryUsesRolesAndEntities(t *testing.T) {
 				Classification:  "principal",
 				Role:            "protagonist",
 				Confidence:      0.94,
-				Rationale:       "Mara drives the investigation.",
 				Evidence:        []query.CharacterRoleEvidence{{SceneID: "sc-entity-context", Reason: "Shows Mara carrying the central action."}},
 			},
 		},
@@ -222,7 +221,7 @@ func TestAskCharacterInventoryUsesRolesAndEntities(t *testing.T) {
 		t.Fatalf("RecordsUsed = %#v, want role and entity", ans.RecordsUsed)
 	}
 	prompt := fake.requests[0].Messages[1].Content
-	for _, want := range []string{"## Character role context", "[character_role:char-mara]", "principal; protagonist", "Mara drives the investigation", "## Entity context", "[entity-mara]"} {
+	for _, want := range []string{"## Character role context", "[character_role:char-mara]", "principal; protagonist", "## Entity context", "[entity-mara]"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("character inventory prompt missing %q:\n%s", want, prompt)
 		}
@@ -243,7 +242,6 @@ func TestAskCharacterArcUsesNamedRoleWithoutCharacterKeyword(t *testing.T) {
 				Aliases:         []string{"Mara"},
 				Classification:  "principal",
 				Role:            "protagonist",
-				Rationale:       "Mara carries the central change arc.",
 			},
 		},
 	})
@@ -254,7 +252,7 @@ func TestAskCharacterArcUsesNamedRoleWithoutCharacterKeyword(t *testing.T) {
 		t.Fatalf("RecordsUsed = %#v, want character_role:char-mara", ans.RecordsUsed)
 	}
 	prompt := fake.requests[0].Messages[1].Content
-	for _, want := range []string{"## Character role context", "[character_role:char-mara]", "Mara carries the central change arc"} {
+	for _, want := range []string{"## Character role context", "[character_role:char-mara]", "principal; protagonist"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("character arc prompt missing %q:\n%s", want, prompt)
 		}

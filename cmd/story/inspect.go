@@ -164,9 +164,6 @@ func printCharacterRoleRecords(records []compiler.CharacterRoleRecord, snapshot 
 			info("Role:           %s", record.Role)
 		}
 		info("Confidence:     %.2f", record.Confidence)
-		if record.Rationale != "" {
-			info("Rationale:      %s", record.Rationale)
-		}
 		printStringList("Source entities", record.SourceEntityIDs)
 		printStringList("Aliases", record.Aliases)
 		if len(record.Evidence) > 0 {

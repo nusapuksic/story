@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
@@ -33,24 +34,136 @@ const (
 
 // CharacterRoleRecord is one book-level character identity and narrative-role assessment.
 type CharacterRoleRecord struct {
-	RecordType      string                  `json:"record_type"`
-	CharacterID     string                  `json:"character_id"`
-	SourceEntityIDs []string                `json:"source_entity_ids"`
-	CanonicalName   string                  `json:"canonical_name"`
-	Aliases         []string                `json:"aliases,omitempty"`
-	Classification  string                  `json:"classification"`
-	Role            string                  `json:"role,omitempty"`
-	Confidence      float64                 `json:"confidence"`
-	Rationale       string                  `json:"rationale"`
-	Evidence        []CharacterRoleEvidence `json:"evidence,omitempty"`
-	Generation      CharacterRoleGeneration `json:"generation"`
-	Status          string                  `json:"status"`
+	RecordType                  string                  `json:"record_type"`
+	CharacterID                 string                  `json:"character_id"`
+	SourceEntityIDs             []string                `json:"source_entity_ids"`
+	CanonicalName               string                  `json:"canonical_name"`
+	Aliases                     []string                `json:"aliases,omitempty"`
+	Classification              string                  `json:"classification"`
+	ClassificationProbabilities map[string]float64      `json:"classification_probabilities,omitempty"`
+	Role                        string                  `json:"role,omitempty"`
+	FunctionProbabilities       map[string]float64      `json:"function_probabilities,omitempty"`
+	Confidence                  float64                 `json:"confidence"`
+	Evidence                    []CharacterRoleEvidence `json:"evidence,omitempty"`
+	Generation                  CharacterRoleGeneration `json:"generation"`
+	Status                      string                  `json:"status"`
 }
 
 // CharacterRoleEvidence is scene-scoped support for a role assessment.
 type CharacterRoleEvidence struct {
 	SceneID string `json:"scene_id"`
-	Reason  string `json:"reason"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+const principalDecisionTemplateVersion = "principal-role-v1"
+
+func decideCharacterRoles(ctx context.Context, p *project.Project, input characterRoleInputSet, client decision.Decider, model string, prov provider.Provider, textModel string, generation CharacterRoleGeneration, run *Run) ([]CharacterRoleRecord, error) {
+	records := make([]CharacterRoleRecord, 0, len(input.SourceEntities))
+	for _, candidate := range input.SourceEntities {
+		if candidate.CharacterID == "" {
+			return nil, fmt.Errorf("principal decision requires resolved character identity")
+		}
+		linked := input.SourceScenesByID[candidate.CharacterID]
+		type sceneSignal struct {
+			ID          string `json:"id"`
+			POV         bool   `json:"pov"`
+			Participant bool   `json:"participant"`
+			Summary     string `json:"summary,omitempty"`
+		}
+		allSignals := make([]sceneSignal, 0, len(linked))
+		povCount, participantCount := 0, 0
+		for _, scene := range input.SceneContext {
+			if !linked[scene.SceneID] {
+				continue
+			}
+			pov := nameInSceneSignals(candidate, scene.POV)
+			participant := nameInSceneSignals(candidate, scene.Participants)
+			if pov {
+				povCount++
+			}
+			if participant {
+				participantCount++
+			}
+			allSignals = append(allSignals, sceneSignal{ID: scene.SceneID, POV: pov, Participant: participant, Summary: boundedDecisionText(scene.Summary, 160)})
+		}
+		signals := allSignals
+		if len(signals) > 3 {
+			signals = []sceneSignal{allSignals[0], allSignals[len(allSignals)/2], allSignals[len(allSignals)-1]}
+		}
+		state := map[string]any{"character": candidate.CanonicalName, "aliases": candidate.Aliases, "linked_scene_count": len(linked), "book_scene_count": len(input.SceneContext), "pov_scene_count": povCount, "participant_scene_count": participantCount, "sample_scenes": signals}
+		questions := map[string]decision.Question{
+			"prominence": {Type: "choice", Instructions: "Classify this character's importance to the whole book, using narrative agency and change as well as participation.", Criteria: map[string]string{"principal": "central to the book's main action or arc", "major_supporting": "substantial recurring support with agency", "supporting": "meaningful but secondary contribution", "minor": "small or incidental appearance", "uncertain": "insufficient evidence"}},
+			"function":   {Type: "choice", Instructions: "Choose the character's dominant narrative function from the supplied evidence.", Criteria: map[string]string{"protagonist": "central viewpoint or change agent", "antagonist": "primary opposition to a central goal", "deuteragonist": "second central driver", "ally": "helps a central character", "mentor": "guides or teaches a central character", "foil": "contrasts with a central character", "other": "another clear function", "uncertain": "function unclear"}},
+		}
+		taskID := ids.NewTaskID()
+		req := decision.Request{Model: model, State: state, Questions: questions}
+		resp, timing, err := decideWithAudit(ctx, run, taskID, client, req)
+		status, msg := TaskStatusCompleted, ""
+		if err != nil {
+			status, msg = TaskStatusFailed, err.Error()
+		}
+		recordCharacterRoleTask(run, taskID, principalCharacterTaskType, status, principalDecisionTemplateVersion, msg, timing)
+		if errors.Is(err, decision.ErrStateTruncated) {
+			if strings.TrimSpace(resp.Model) != "" {
+				generation.Model = resp.Model
+			}
+			records = append(records, CharacterRoleRecord{RecordType: "character_role", CharacterID: candidate.CharacterID, SourceEntityIDs: sortedCleanStrings(candidate.SourceEntityIDs), CanonicalName: candidate.CanonicalName, Aliases: dedupeStrings(candidate.Aliases), Classification: CharacterClassificationUncertain, Generation: generation, Status: "generated"})
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("principal decision for %s: %w", candidate.CharacterID, err)
+		}
+		if p != nil && prov != nil {
+			prominence := resp.Answers["prominence"]
+			function := resp.Answers["function"]
+			if prominence.Probabilities[prominence.Choice] < .85 || function.Probabilities[function.Choice] < .65 {
+				resp = clarifyDecision(ctx, p, run, taskID, client, req, resp, prov, textModel)
+			}
+		}
+		generation.Model = resp.Model
+		prominence := resp.Answers["prominence"]
+		classification := prominence.Choice
+		probability := prominence.Probabilities[classification]
+		if probability < .85 || len(signals) == 0 {
+			classification = CharacterClassificationUncertain
+		}
+		if _, err := normalizeCharacterClassification(classification); err != nil {
+			return nil, err
+		}
+		function := resp.Answers["function"]
+		role := function.Choice
+		if function.Probabilities[role] < .65 || role == "uncertain" || len(signals) == 0 {
+			role = ""
+		}
+		evidence := make([]CharacterRoleEvidence, 0, len(signals))
+		for _, scene := range signals {
+			evidence = append(evidence, CharacterRoleEvidence{SceneID: scene.ID})
+		}
+		records = append(records, CharacterRoleRecord{RecordType: "character_role", CharacterID: candidate.CharacterID, SourceEntityIDs: sortedCleanStrings(candidate.SourceEntityIDs), CanonicalName: candidate.CanonicalName, Aliases: dedupeStrings(candidate.Aliases), Classification: classification, ClassificationProbabilities: prominence.Probabilities, Role: role, FunctionProbabilities: function.Probabilities, Confidence: probability, Evidence: evidence, Generation: generation, Status: "generated"})
+	}
+	sort.SliceStable(records, func(i, j int) bool { return records[i].CharacterID < records[j].CharacterID })
+	return records, nil
+}
+
+func nameInSceneSignals(candidate principalSourceEntity, values []string) bool {
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), candidate.CanonicalName) {
+			return true
+		}
+		for _, alias := range candidate.Aliases {
+			if strings.EqualFold(strings.TrimSpace(value), alias) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func boundedDecisionText(value string, limit int) string {
+	runes := []rune(strings.TrimSpace(value))
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return string(runes)
 }
 
 // CharacterRoleGeneration stores provenance for a generated role assessment.
@@ -175,7 +288,11 @@ func compilePrincipals(
 	}
 
 	loadedPrompt := loadCompilerPrompt(p, storyprompts.PrincipalCharacters)
-	if !opts.Force && characterRolesSnapshotIsCurrent(currentSnapshot, input.InputHash, opts.ExtractionModel, loadedPrompt.Version) {
+	model, version := opts.ExtractionModel, loadedPrompt.Version
+	if opts.DecisionClient != nil {
+		model, version = opts.DecisionModel, principalDecisionTemplateVersion
+	}
+	if !opts.Force && characterRolesSnapshotIsCurrent(currentSnapshot, input.InputHash, model, version) {
 		reportProgress(opts, ProgressEvent{Layer: LayerPrincipals, Stage: "item-skip", Message: "Principals: already current"})
 		return 0, nil
 	}
@@ -183,18 +300,22 @@ func compilePrincipals(
 	var records []CharacterRoleRecord
 	generation := CharacterRoleGeneration{
 		RunID:         runID(run),
-		Model:         opts.ExtractionModel,
-		PromptVersion: loadedPrompt.Version,
+		Model:         model,
+		PromptVersion: version,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 	if len(input.SourceEntities) == 0 {
 		records = []CharacterRoleRecord{}
 	} else {
-		if opts.ExtractionProvider == nil {
+		if opts.DecisionClient == nil && opts.ExtractionProvider == nil {
 			return 0, errors.New("no LLM provider configured: principals require an extraction provider; configure [llm] in story.toml")
 		}
 		reportProgress(opts, ProgressEvent{Layer: LayerPrincipals, Stage: "item-start", Message: fmt.Sprintf("Principals: classifying %d character entity record(s)", len(input.SourceEntities))})
-		records, err = extractCharacterRoles(ctx, p, input, currentRecords, opts.ExtractionProvider, opts.ExtractionModel, cfg, loadedPrompt, generation, run, opts.Progress)
+		if opts.DecisionClient != nil {
+			records, err = decideCharacterRoles(ctx, p, input, opts.DecisionClient, model, opts.ExtractionProvider, opts.ExtractionModel, generation, run)
+		} else {
+			records, err = extractCharacterRoles(ctx, p, input, currentRecords, opts.ExtractionProvider, opts.ExtractionModel, cfg, loadedPrompt, generation, run, opts.Progress)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -210,8 +331,8 @@ func compilePrincipals(
 		RoleCount:     len(records),
 		InputHash:     input.InputHash,
 		ArtifactHash:  artifactHash,
-		Model:         opts.ExtractionModel,
-		PromptVersion: loadedPrompt.Version,
+		Model:         model,
+		PromptVersion: version,
 		CommittedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 
@@ -485,12 +606,12 @@ func buildCharacterRolePrompt(input characterRoleInputSet) string {
 	if identityMode {
 		sb.WriteString("Use supplied resolved character_id candidates and classify narrative function. Do not regroup identities or create IDs.\n")
 		sb.WriteString("Return JSON:\n")
-		sb.WriteString(`{"characters":[{"character_id":"char-...","classification":"principal|major_supporting|supporting|minor|uncertain","role":"...","confidence":0.9,"rationale":"...","evidence":[{"scene_id":"sc-...","reason":"..."}]}]}`)
+		sb.WriteString(`{"characters":[{"character_id":"char-...","classification":"principal|major_supporting|supporting|minor|uncertain","role":"...","confidence":0.9,"evidence":[{"scene_id":"sc-...","reason":"..."}]}]}`)
 		sb.WriteString("\nRules:\n- Use every character_id exactly once; never use source IDs, aliases, or invented IDs as candidates.\n- Evidence is scene-scoped and must be linked to that identity.\n")
 	} else {
 		sb.WriteString("Use supplied canonical character entities as candidates. Merge source_entity_ids only when names, aliases, and linked evidence clearly identify the same book-level character; classify narrative function.\n")
 		sb.WriteString("Return JSON:\n")
-		sb.WriteString(`{"characters":[{"source_entity_ids":["entity-..."],"canonical_name":"...","classification":"principal|major_supporting|supporting|minor|uncertain","role":"...","confidence":0.9,"rationale":"...","evidence":[{"scene_id":"sc-...","reason":"..."}]}]}`)
+		sb.WriteString(`{"characters":[{"source_entity_ids":["entity-..."],"canonical_name":"...","classification":"principal|major_supporting|supporting|minor|uncertain","role":"...","confidence":0.9,"evidence":[{"scene_id":"sc-...","reason":"..."}]}]}`)
 		sb.WriteString("\nRules:\n- Use every source_entity_id exactly once; never use aliases, names, or invented IDs.\n- Use only listed source_entity_ids and scene IDs.\n- evidence.scene_id must be in allowed_scene_ids for a source_entity_id in the same role; merged roles use the union.\n")
 	}
 	sb.WriteString("- Do not redo entity resolution from scene text; aliases are metadata.\n- Evidence is scene-scoped; do not invent paragraph IDs.\n- Classify importance, not frequency; do not force a fixed number of principals.\n\n")
@@ -684,15 +805,11 @@ func characterRolesFromRaw(rawRoles []rawCharacterRole, input characterRoleInput
 		if err != nil {
 			return nil, err
 		}
-		rationale := strings.TrimSpace(string(raw.Rationale))
 		evidence, err := roleEvidenceFromRaw(raw.Evidence, classification, input.SceneIDs, allowedScenes)
 		if err != nil {
 			return nil, err
 		}
 		if classification == CharacterClassificationPrincipal {
-			if rationale == "" {
-				return nil, fmt.Errorf("principal character role for %s missing rationale", strings.Join(sourceIDs, ", "))
-			}
 			if len(evidence) == 0 {
 				return nil, fmt.Errorf("principal character role for %s missing evidence", strings.Join(sourceIDs, ", "))
 			}
@@ -715,7 +832,6 @@ func characterRolesFromRaw(rawRoles []rawCharacterRole, input characterRoleInput
 			Classification:  classification,
 			Role:            strings.TrimSpace(string(raw.Role)),
 			Confidence:      defaultCharacterRoleConfidence(raw.Confidence),
-			Rationale:       rationale,
 			Evidence:        evidence,
 			Generation:      generation,
 			Status:          "generated",

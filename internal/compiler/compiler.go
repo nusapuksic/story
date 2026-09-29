@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nusapuksic/story/internal/config"
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/provider"
 	"github.com/nusapuksic/story/internal/store"
@@ -57,6 +58,10 @@ type Options struct {
 	VerificationProvider provider.Provider
 	// VerificationModel is the model to use for verification calls.
 	VerificationModel string
+	// DecisionClient answers bounded compile judgments through Ollaya.
+	DecisionClient decision.Decider
+	// DecisionModel is the language-selected installed checkpoint.
+	DecisionModel string
 }
 
 // ProgressFunc receives structured progress updates during compile.
@@ -111,6 +116,9 @@ type Result struct {
 func Compile(ctx context.Context, p *project.Project, st *store.Store, opts Options) (Result, error) {
 	ctx = contextOrBackground(ctx)
 
+	if err := p.Config.Validate(); err != nil {
+		return Result{}, err
+	}
 	if !isSupportedLayer(opts.Layer) {
 		return Result{}, fmt.Errorf("unknown layer %q; supported: %s, %s, %s, %s, %s, %s, %s",
 			opts.Layer, LayerScenes, LayerSceneCards, LayerEntities, LayerCharacterIdentities, LayerPrincipals, LayerVerification, LayerSummaries)
@@ -124,6 +132,8 @@ func Compile(ctx context.Context, p *project.Project, st *store.Store, opts Opti
 		TargetSceneCount:    p.Config.Compile.SceneTargetCount,
 		MaxParagraphs:       p.Config.Compile.SceneMaxParagraphs,
 		Temperature:         p.Config.Compile.Temperature,
+		DecisionClient:      opts.DecisionClient,
+		DecisionModel:       opts.DecisionModel,
 	}
 	if cfg.TargetContextTokens <= 0 {
 		cfg.TargetContextTokens = 12000
@@ -242,6 +252,9 @@ func runLayers(
 	// Scenes layer (Layer 2).
 	if opts.Layer == "" || opts.Layer == LayerScenes {
 		reportProgress(opts, ProgressEvent{Layer: LayerScenes, Stage: "layer-start", Total: len(chapters), Message: "Scenes: starting"})
+		if opts.DecisionClient != nil && !SceneDetectionUsesModel(cfg.Mode) {
+			reportProgress(opts, ProgressEvent{Layer: LayerScenes, Stage: "mode-info", Message: fmt.Sprintf("Scenes: scene_detection=%q uses deterministic boundaries; Laya boundary decisions are bypassed", cfg.Mode)})
+		}
 		n, err := compileScenes(ctx, p, st, chapters, opts, cfg, run)
 		if err != nil {
 			return 0, 0, nil, 0, 0, 0, 0, 0, err
@@ -265,12 +278,17 @@ func runLayers(
 		cardsBuilt = n
 		sceneCardRecoveryEvents = recoveryEvents
 		reportProgress(opts, ProgressEvent{Layer: LayerSceneCards, Stage: "layer-complete", Current: n, Message: fmt.Sprintf("Scene cards: completed (%d built, %d recovered)", n, len(recoveryEvents))})
+		if opts.Layer == "" && opts.ChapterID == "" && opts.DecisionClient != nil {
+			if err := validateFullSceneCardCoverage(st); err != nil {
+				return scenesBuilt, cardsBuilt, sceneCardRecoveryEvents, 0, 0, 0, 0, 0, err
+			}
+		}
 	}
 
 	// Verification layer verifies generated factual records when enabled.
 	if shouldRunVerificationLayer(opts.Layer, opts.VerificationMode) {
 		reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "layer-start", Total: len(chapters), Message: "Verification: starting"})
-		if opts.VerificationProvider == nil {
+		if opts.VerificationProvider == nil && opts.DecisionClient == nil {
 			return scenesBuilt, cardsBuilt, sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, 0, 0, errors.New(
 				"no LLM provider configured: verification requires a verification provider; " +
 					"configure [llm.roles.verification] in story.toml")
@@ -288,7 +306,7 @@ func runLayers(
 	}
 
 	// Entities layer. Book summaries depend on entities for principal-character coverage.
-	needEntities := opts.Layer == "" || opts.Layer == LayerEntities || opts.Layer == LayerCharacterIdentities || opts.Layer == LayerSummaries
+	needEntities := opts.Layer == "" || opts.Layer == LayerEntities || opts.Layer == LayerCharacterIdentities || (opts.Layer == LayerSummaries && opts.ChapterID == "")
 	if needEntities {
 		msg := "Entities: starting"
 		if opts.Layer == LayerSummaries {
@@ -436,7 +454,7 @@ func compileScenes(
 	}
 
 	total := 0
-	err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: sceneDetectionWorkerLimit(cfg, opts)}, func(ctx context.Context, item OrderedWorkItem[sceneWorkInput]) (sceneWorkOutput, error) {
+	err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: sceneDetectionWorkerLimit(cfg, opts), StageAll: opts.DecisionClient != nil}, func(ctx context.Context, item OrderedWorkItem[sceneWorkInput]) (sceneWorkOutput, error) {
 		input := item.Input
 		scenes, err := detectScenes(ctx, p, input.Chapter, input.Paragraphs, nil, input.BreakOrdinals,
 			opts.ExtractionProvider, opts.ExtractionModel, cfg, run)
@@ -487,7 +505,7 @@ func compileScenes(
 }
 
 func sceneDetectionWorkerLimit(cfg sceneDetectConfig, opts Options) int {
-	if !SceneDetectionUsesModel(cfg.Mode) || opts.ExtractionProvider == nil {
+	if !SceneDetectionUsesModel(cfg.Mode) || (opts.ExtractionProvider == nil && opts.DecisionClient == nil) {
 		if n := runtime.NumCPU(); n > 0 {
 			return n
 		}
@@ -536,6 +554,10 @@ func compileSceneCards(
 	if err != nil {
 		return 0, nil, err
 	}
+	workerLimit, err := p.Config.Compile.EffectiveSceneCardWorkers()
+	if err != nil {
+		return 0, nil, err
+	}
 	staging, err := optionalRunStagingStore(run)
 	if err != nil {
 		return 0, nil, err
@@ -571,6 +593,7 @@ func compileSceneCards(
 		}
 
 		items := make([]OrderedWorkItem[sceneCardWorkInput], 0, len(scenes))
+		chapterFallbackOrSkipped := 0
 		for sceneIndex, sc := range scenes {
 			if !opts.Force {
 				if _, err := st.InspectSceneCard(sc.ID); err == nil {
@@ -606,7 +629,7 @@ func compileSceneCards(
 			sequence++
 		}
 
-		err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: 1}, func(ctx context.Context, item OrderedWorkItem[sceneCardWorkInput]) (sceneCardWorkOutput, error) {
+		err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: workerLimit}, func(ctx context.Context, item OrderedWorkItem[sceneCardWorkInput]) (sceneCardWorkOutput, error) {
 			input := item.Input
 			events := make([]ProgressEvent, 0, 2)
 			card, err := extractSceneCard(ctx, p, input.Scene, input.Paragraphs,
@@ -647,6 +670,7 @@ func compileSceneCards(
 				reportProgress(opts, event)
 			}
 			if output.Card.Status == SceneCardStatusSkipped {
+				chapterFallbackOrSkipped++
 				if err := committer.CommitSceneCard(output); err != nil {
 					return err
 				}
@@ -658,6 +682,9 @@ func compileSceneCards(
 				return err
 			}
 			if output.Recovery != nil {
+				if output.Recovery.Action == "fallback" {
+					chapterFallbackOrSkipped++
+				}
 				recoveries = append(recoveries, *output.Recovery)
 				reportProgress(opts, ProgressEvent{Layer: LayerSceneCards, Stage: "item-complete", ChapterID: input.ChapterID, SceneID: input.Scene.ID, Current: input.SceneIndex + 1, Total: input.SceneTotal, Message: fmt.Sprintf("Scene card %s %d/%d: completed with %s recovery", input.Scene.ID, input.SceneIndex+1, input.SceneTotal, output.Recovery.Action)})
 			} else {
@@ -668,6 +695,9 @@ func compileSceneCards(
 		})
 		if err != nil {
 			return total, recoveries, err
+		}
+		if opts.Layer == "" && opts.ChapterID == "" && opts.DecisionClient != nil && len(items) > 0 && chapterFallbackOrSkipped == len(items) {
+			return total, recoveries, fmt.Errorf("scene-card extraction produced only fallback or skipped cards for %s; inspect the run's raw responses and adjust the extraction model or scene size before `story compile --force`", ch.ID)
 		}
 	}
 	return total, recoveries, nil

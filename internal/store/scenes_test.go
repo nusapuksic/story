@@ -145,6 +145,64 @@ func TestDeleteScenesForChapter(t *testing.T) {
 	}
 }
 
+func TestDeleteScenesForChapterInvalidatesEntityProjection(t *testing.T) {
+	s := openTestStore(t)
+	for i, chapterID := range []string{"ch-0001", "ch-0002"} {
+		sceneID := []string{"sc-001", "sc-002"}[i]
+		paragraphID := []string{"p-001", "p-002"}[i]
+		entityID := []string{"ent-001", "ent-002"}[i]
+		name := []string{"Mara", "Elias"}[i]
+		insertChapter(t, s, chapterID, i+1, name)
+		insertParagraph(t, s, paragraphID, chapterID, 1)
+		if err := s.InsertScene(store.SceneRow{
+			ID: sceneID, ChapterID: chapterID, ParagraphStart: paragraphID,
+			ParagraphEnd: paragraphID, Ordinal: 1, BoundarySource: "explicit", Status: "generated",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InsertEntity(store.EntityRow{
+			ID: entityID, ChapterID: chapterID, Type: "character", CanonicalName: name,
+			GenerationRun: "run-1", GenerationModel: "test", PromptVersion: "entity-v1",
+			Status: "generated", RawJSON: "{}",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InsertOccurrence(store.OccurrenceRow{
+			EntityID: entityID, ChapterID: chapterID, SceneID: sceneID,
+			SurfaceTexts: []string{name}, SourceFields: []string{"participants"}, Confidence: 1,
+			GenerationRun: "run-1", GenerationModel: "test", PromptVersion: "entity-v1",
+			Status: "generated", RawJSON: "{}",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkEntitySnapshotCommitted(chapterID, 1, 1, "2026-01-01T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.DeleteScenesForChapter("ch-0001"); err != nil {
+		t.Fatalf("DeleteScenesForChapter with occurrences: %v", err)
+	}
+	if scenes, err := s.ScenesByChapter("ch-0001"); err != nil || len(scenes) != 0 {
+		t.Fatalf("deleted chapter scenes = %v, error = %v", scenes, err)
+	}
+	if committed, err := s.IsEntitySnapshotCommitted("ch-0001"); err != nil || committed {
+		t.Fatalf("deleted chapter entity snapshot committed = %v, error = %v", committed, err)
+	}
+	if committed, err := s.IsEntitySnapshotCommitted("ch-0002"); err != nil || !committed {
+		t.Fatalf("other chapter entity snapshot committed = %v, error = %v", committed, err)
+	}
+	if entities, occurrences, err := s.EntityCounts(); err != nil || entities != 1 || occurrences != 1 {
+		t.Fatalf("entity counts = (%d, %d), error = %v; want (1, 1)", entities, occurrences, err)
+	}
+	if matches, err := s.SearchEntities("Mara", "", 10); err != nil || len(matches) != 0 {
+		t.Fatalf("deleted entity search = %v, error = %v", matches, err)
+	}
+	if matches, err := s.SearchEntities("Elias", "", 10); err != nil || len(matches) != 1 {
+		t.Fatalf("other entity search = %v, error = %v", matches, err)
+	}
+}
+
 func TestSceneCounts(t *testing.T) {
 	s := openTestStore(t)
 	scenes, cards, err := s.SceneCounts()

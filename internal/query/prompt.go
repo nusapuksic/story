@@ -207,11 +207,6 @@ func writeCharacterRoleContext(sb *strings.Builder, role CharacterRoleContext) {
 	if role.Confidence > 0 {
 		fmt.Fprintf(sb, "Confidence: %.2f\n", role.Confidence)
 	}
-	if rationale := strings.TrimSpace(role.Rationale); rationale != "" {
-		sb.WriteString("Rationale: ")
-		sb.WriteString(rationale)
-		sb.WriteString("\n")
-	}
 	if len(role.Evidence) > 0 {
 		sb.WriteString("Scene evidence:\n")
 		for _, ev := range role.Evidence {

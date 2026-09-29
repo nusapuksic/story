@@ -3,14 +3,23 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
 
 // FileName is the name of the project configuration file.
 const FileName = "story.toml"
+
+const (
+	// DefaultSceneCardWorkers is the bounded default for scene-card extraction
+	// in newly created projects.
+	DefaultSceneCardWorkers = 4
+	legacySceneCardWorkers  = 1
+)
 
 // Config is the root project configuration stored in story.toml.
 type Config struct {
@@ -21,6 +30,7 @@ type Config struct {
 	Manuscript ManuscriptConfig `toml:"manuscript"`
 	Compile    CompileConfig    `toml:"compile"`
 	LLM        LLMConfig        `toml:"llm"`
+	Decision   DecisionConfig   `toml:"decision"`
 	Embeddings EmbeddingsConfig `toml:"embeddings"`
 }
 
@@ -41,12 +51,15 @@ type CompileConfig struct {
 	// SceneTargetCount requests roughly even deterministic fallback scenes when scene detection finds no boundaries.
 	SceneTargetCount int `toml:"scene_target_count"`
 	// SceneMaxParagraphs is a legacy deterministic fallback cap; chunks are balanced to avoid tiny tails.
-	SceneMaxParagraphs     int     `toml:"scene_max_paragraphs"`
-	SceneCardFailurePolicy string  `toml:"scene_card_failure_policy"`
-	Verification           bool    `toml:"verification"`
-	VerificationMode       string  `toml:"verification_mode"`
-	AutoAcceptVerified     bool    `toml:"auto_accept_verified"`
-	Temperature            float64 `toml:"temperature"`
+	SceneMaxParagraphs     int    `toml:"scene_max_paragraphs"`
+	SceneCardFailurePolicy string `toml:"scene_card_failure_policy"`
+	// SceneCardWorkers bounds concurrent scene-card provider calls. Zero uses
+	// the legacy serial limit for compatibility with older configurations.
+	SceneCardWorkers   int     `toml:"scene_card_workers"`
+	Verification       bool    `toml:"verification"`
+	VerificationMode   string  `toml:"verification_mode"`
+	AutoAcceptVerified bool    `toml:"auto_accept_verified"`
+	Temperature        float64 `toml:"temperature"`
 }
 
 // LLMProviderConfig configures one LLM provider endpoint.
@@ -69,6 +82,44 @@ type LLMConfig struct {
 	DefaultProvider string                       `toml:"default_provider"`
 	Providers       map[string]LLMProviderConfig `toml:"providers"`
 	Roles           map[string]LLMRoleConfig     `toml:"roles"`
+}
+
+// DecisionConfig configures the separate Ollaya decision service.
+// Existing projects must add this section before running a new compile.
+type DecisionConfig struct {
+	BaseURL               string `toml:"base_url"`
+	APIKeyEnv             string `toml:"api_key_env"`
+	EnglishModel          string `toml:"english_model"`
+	MultilingualModel     string `toml:"multilingual_model"`
+	RequestTimeoutSeconds int    `toml:"request_timeout_seconds"`
+}
+
+// SelectedModel chooses the explicit checkpoint for the project language.
+// Ollaya's router cannot reliably identify language from short evidence states.
+func (c DecisionConfig) SelectedModel(language string) string {
+	language = strings.ToLower(strings.TrimSpace(language))
+	if language == "en" || strings.HasPrefix(language, "en-") || strings.HasPrefix(language, "en_") {
+		return strings.TrimSpace(c.EnglishModel)
+	}
+	return strings.TrimSpace(c.MultilingualModel)
+}
+
+// Validate checks the decision settings required by compilation.
+func (c DecisionConfig) Validate() error {
+	if strings.TrimSpace(c.BaseURL) == "" {
+		return fmt.Errorf("decision.base_url is required; add [decision] to story.toml")
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("decision.base_url must be an HTTP(S) server URL")
+	}
+	if strings.TrimSpace(c.EnglishModel) == "" || strings.TrimSpace(c.MultilingualModel) == "" {
+		return fmt.Errorf("decision.english_model and decision.multilingual_model are required")
+	}
+	if c.RequestTimeoutSeconds < 0 {
+		return fmt.Errorf("decision.request_timeout_seconds must be non-negative")
+	}
+	return nil
 }
 
 // EmbeddingsConfig configures optional embedding generation.
@@ -96,8 +147,9 @@ func Default(projectID, title, language string) Config {
 			WindowOverlapParagraphs: 3,
 			SceneDetection:          "hybrid",
 			SceneCardFailurePolicy:  "retry-fallback",
+			SceneCardWorkers:        DefaultSceneCardWorkers,
 			Verification:            true,
-			VerificationMode:        "all",
+			VerificationMode:        "selective",
 			AutoAcceptVerified:      false,
 			Temperature:             0.1,
 		},
@@ -129,6 +181,12 @@ func Default(projectID, title, language string) Config {
 				},
 			},
 		},
+		Decision: DecisionConfig{
+			BaseURL:               "http://127.0.0.1:11435",
+			EnglishModel:          "laya:en",
+			MultilingualModel:     "laya:multilingual",
+			RequestTimeoutSeconds: 60,
+		},
 	}
 }
 
@@ -142,7 +200,30 @@ func Load(projectDir string) (Config, error) {
 	if cfg.Version != 1 {
 		return Config{}, fmt.Errorf("load %s: unsupported config version %d", path, cfg.Version)
 	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, fmt.Errorf("load %s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// Validate checks configuration values that affect bounded compilation.
+func (c Config) Validate() error {
+	if c.Compile.SceneCardWorkers < 0 {
+		return fmt.Errorf("compile.scene_card_workers must be non-negative, got %d", c.Compile.SceneCardWorkers)
+	}
+	return nil
+}
+
+// EffectiveSceneCardWorkers returns the configured scene-card worker count,
+// applying the legacy serial limit for configurations that omit the field.
+func (c CompileConfig) EffectiveSceneCardWorkers() (int, error) {
+	if c.SceneCardWorkers < 0 {
+		return 0, fmt.Errorf("compile.scene_card_workers must be non-negative, got %d", c.SceneCardWorkers)
+	}
+	if c.SceneCardWorkers == 0 {
+		return legacySceneCardWorkers, nil
+	}
+	return c.SceneCardWorkers, nil
 }
 
 // Save writes the configuration atomically to story.toml in projectDir.

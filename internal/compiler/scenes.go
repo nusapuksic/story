@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
@@ -98,9 +99,18 @@ func detectScenes(
 	}
 
 	// Merge with LLM proposals if a provider is configured and mode requires it.
-	if prov != nil && SceneDetectionUsesModel(cfg.Mode) {
-		proposed, err := proposeSceneBoundaries(ctx, p, ch, paragraphs, prov, model, cfg, run)
+	if SceneDetectionUsesModel(cfg.Mode) && (cfg.DecisionClient != nil || prov != nil) {
+		var proposed map[string]bool
+		var err error
+		if cfg.DecisionClient != nil {
+			proposed, err = decideSceneBoundaries(ctx, p, ch, paragraphs, breakAfterIDs, prov, model, cfg, run)
+		} else {
+			proposed, err = proposeSceneBoundaries(ctx, p, ch, paragraphs, prov, model, cfg, run)
+		}
 		if err != nil {
+			if cfg.DecisionClient != nil {
+				return nil, fmt.Errorf("decide scene boundaries for chapter %s: %w", ch.ID, err)
+			}
 			// Non-fatal: fall back to explicit/deterministic boundaries.
 			_ = err // errors are recorded in the run already
 		} else {
@@ -449,6 +459,8 @@ func buildBoundaryPrompt(paragraphs []store.ParagraphRow) string {
 // sceneDetectConfig carries compile configuration relevant to scene detection.
 type sceneDetectConfig struct {
 	Mode                string
+	DecisionClient      decision.Decider
+	DecisionModel       string
 	TargetContextTokens int
 	MaxOutputTokens     int
 	OverlapParagraphs   int

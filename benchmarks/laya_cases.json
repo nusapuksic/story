@@ -1,0 +1,92 @@
+{
+  "description": "Synthetic, source-addressable Laya regression cases. Copy cases into an assessment file and fill baseline/candidate outputs after full compiles.",
+  "cases": [
+    {
+      "id": "typo-positive",
+      "kind": "typo",
+      "names": ["Mara", "Maraa"],
+      "paragraphs": {"p-a": "Mara opened the door.", "p-b": "Maraa stepped into the same room."},
+      "question": "Is Maraa a likely typo of Mara?",
+      "expected": "typo"
+    },
+    {
+      "id": "typo-negative",
+      "kind": "typo",
+      "names": ["Mara", "Maria"],
+      "paragraphs": {"p-a": "Mara greeted Maria, her sister.", "p-b": "Maria answered Mara."},
+      "question": "Is Maria a likely typo of Mara?",
+      "expected": "variant"
+    },
+    {
+      "id": "identity-positive",
+      "kind": "identity",
+      "names": ["Dr. Vale", "Mara Vale"],
+      "paragraphs": {"p-a": "Dr. Vale entered the clinic.", "p-b": "Mara Vale, the doctor, greeted the nurse."},
+      "question": "Do Dr. Vale and Mara Vale denote the same character?",
+      "expected": "same"
+    },
+    {
+      "id": "identity-negative",
+      "kind": "identity",
+      "names": ["Mara Vale", "Elias Vale"],
+      "paragraphs": {"p-a": "Mara Vale waited beside her father, Elias Vale.", "p-b": "Elias waved to Mara."},
+      "question": "Do Mara Vale and Elias Vale denote the same character?",
+      "expected": "different"
+    },
+    {
+      "id": "boundary-positive",
+      "kind": "boundary",
+      "paragraphs": {"p-a": "Mara locked the clinic at midnight.", "p-b": "At dawn, Elias arrived at the distant harbor."},
+      "question": "Is there a scene boundary between p-a and p-b?",
+      "expected": "break"
+    },
+    {
+      "id": "boundary-negative",
+      "kind": "boundary",
+      "paragraphs": {"p-a": "Mara opened the door to the clinic.", "p-b": "She walked inside and set her bag on the desk."},
+      "question": "Is there a scene boundary between p-a and p-b?",
+      "expected": "continue"
+    },
+    {
+      "id": "support-positive",
+      "kind": "support",
+      "paragraphs": {"p-a": "Mara put Elias's sealed letter beneath the loose floorboard."},
+      "claim": "Mara hides Elias's sealed letter under a floorboard.",
+      "expected": "supported"
+    },
+    {
+      "id": "support-negative",
+      "kind": "support",
+      "paragraphs": {"p-a": "Mara held Elias's sealed letter but did not open it."},
+      "claim": "Mara burns Elias's letter.",
+      "expected": "unsupported"
+    },
+    {
+      "id": "support-overstated",
+      "kind": "support",
+      "paragraphs": {"p-a": "Mara placed the sealed letter beneath the loose floorboard."},
+      "claim": "Mara hides the letter to protect Elias from arrest.",
+      "expected": "unsupported"
+    },
+    {
+      "id": "role-protagonist",
+      "kind": "role",
+      "character": "Mara",
+      "book_scene_count": 3,
+      "pov_scenes": ["sc-a", "sc-b", "sc-c"],
+      "scenes": {"sc-a": "Mara starts the investigation.", "sc-b": "Mara finds the missing record.", "sc-c": "Mara resolves the conflict."},
+      "question": "What is Mara's prominence class?",
+      "expected": "principal"
+    },
+    {
+      "id": "role-supporting",
+      "kind": "role",
+      "character": "the porter",
+      "book_scene_count": 12,
+      "pov_scenes": [],
+      "scenes": {"sc-a": "The porter tells Mara when the archive closes.", "sc-b": "Mara continues the investigation without the porter."},
+      "question": "What is the porter's prominence class?",
+      "expected": "supporting"
+    }
+  ]
+}

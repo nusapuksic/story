@@ -28,7 +28,6 @@ func characterRoleContextForAsk(p *project.Project) ([]query.CharacterRoleContex
 			Classification:  rec.Classification,
 			Role:            rec.Role,
 			Confidence:      rec.Confidence,
-			Rationale:       rec.Rationale,
 			Evidence:        characterRoleEvidenceForAsk(rec.Evidence),
 			Status:          rec.Status,
 		})

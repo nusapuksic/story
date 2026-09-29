@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/provider"
@@ -97,6 +98,10 @@ type Run struct {
 
 	metricsMu sync.Mutex
 	metrics   runMetrics
+
+	clarificationMu       sync.Mutex
+	clarificationAttempts int
+	clarificationDisabled bool
 }
 
 type runMetrics struct {
@@ -110,6 +115,10 @@ type runMetrics struct {
 	RetryTasks                     int
 	RecoveryTasks                  int
 	activeProviderCalls            int
+	DecisionCalls                  int
+	DecisionQuestions              int
+	DecisionCallDurationMS         int64
+	DecisionTruncatedResponses     int
 }
 
 type runMetricsSnapshot struct {
@@ -122,6 +131,10 @@ type runMetricsSnapshot struct {
 	TaskTypeCounts                 map[string]int
 	RetryTasks                     int
 	RecoveryTasks                  int
+	DecisionCalls                  int
+	DecisionQuestions              int
+	DecisionCallDurationMS         int64
+	DecisionTruncatedResponses     int
 }
 
 type taskTiming struct {
@@ -318,6 +331,63 @@ func generateWithAudit(
 	return resp, timing, err
 }
 
+// decideWithAudit records the exact state, questions, response, and timing for
+// a bounded decision call. Decision calls are tracked separately from text
+// generation so compile telemetry can compare the two paths.
+func decideWithAudit(
+	ctx context.Context,
+	run *Run,
+	taskID string,
+	client decision.Decider,
+	req decision.Request,
+) (decision.Response, taskTiming, error) {
+	timing := taskTiming{Started: time.Now().UTC()}
+	if client == nil {
+		timing.Finished = time.Now().UTC()
+		return decision.Response{}, timing, errors.New("no decision client configured")
+	}
+	if run != nil {
+		if err := run.saveDecisionJSON(filepath.Join("prompts", taskID+".decision.json"), req); err != nil {
+			timing.Finished = time.Now().UTC()
+			return decision.Response{}, timing, err
+		}
+	}
+	resp, err := client.Decide(ctx, req)
+	timing.Finished = time.Now().UTC()
+	if run != nil {
+		run.metricsMu.Lock()
+		run.metrics.DecisionCalls++
+		run.metrics.DecisionQuestions += len(req.Questions)
+		run.metrics.DecisionCallDurationMS += timing.duration().Milliseconds()
+		if resp.StateTruncated {
+			run.metrics.DecisionTruncatedResponses++
+		}
+		run.metricsMu.Unlock()
+		_ = run.saveDecisionJSON(filepath.Join("raw-responses", taskID+".decision.json"), map[string]any{
+			"response":    resp,
+			"request_id":  resp.RequestID,
+			"error":       decisionErrorText(err),
+			"duration_ms": timing.duration().Milliseconds(),
+		})
+	}
+	return resp, timing, err
+}
+
+func decisionErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func (r *Run) saveDecisionJSON(relPath string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(r.dir, relPath), data, 0o644)
+}
+
 // savePrompt writes the exact provider messages for one compile task under prompts/.
 func (r *Run) savePrompt(taskID string, req provider.GenerationRequest) error {
 	path := filepath.Join(r.dir, "prompts", taskID+".md")
@@ -444,6 +514,10 @@ func (r *Run) saveSummary(scenes, cards, sceneCardRecoveries int, sceneCardRecov
 		"total_prompt_tokens":               metrics.PromptTokens,
 		"total_output_tokens":               metrics.OutputTokens,
 		"total_provider_call_duration_ms":   metrics.ProviderCallDurationMS,
+		"total_decision_calls":              metrics.DecisionCalls,
+		"total_decision_questions":          metrics.DecisionQuestions,
+		"total_decision_call_duration_ms":   metrics.DecisionCallDurationMS,
+		"decision_truncated_responses":      metrics.DecisionTruncatedResponses,
 		"max_observed_provider_concurrency": metrics.MaxObservedProviderConcurrency,
 		"task_type_counts":                  metrics.TaskTypeCounts,
 		"retry_tasks":                       metrics.RetryTasks,
@@ -527,6 +601,10 @@ func (r *Run) metricsSnapshot() runMetricsSnapshot {
 		TaskTypeCounts:                 counts,
 		RetryTasks:                     r.metrics.RetryTasks,
 		RecoveryTasks:                  r.metrics.RecoveryTasks,
+		DecisionCalls:                  r.metrics.DecisionCalls,
+		DecisionQuestions:              r.metrics.DecisionQuestions,
+		DecisionCallDurationMS:         r.metrics.DecisionCallDurationMS,
+		DecisionTruncatedResponses:     r.metrics.DecisionTruncatedResponses,
 	}
 }
 

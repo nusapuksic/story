@@ -3,12 +3,15 @@ package compiler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
@@ -132,18 +135,18 @@ func compileEntities(
 	if err != nil {
 		return 0, err
 	}
-	entitiesFile, err := openAppendJSONL(p.Path(filepath.Join(project.ModelDir, "entities.jsonl")))
-	if err != nil {
-		return 0, err
-	}
-	defer entitiesFile.Close()
-
-	occurrencesFile, err := openAppendJSONL(p.Path(filepath.Join(project.ModelDir, "occurrences.jsonl")))
-	if err != nil {
-		return 0, err
-	}
-	defer occurrencesFile.Close()
-	committer := compileArtifactCommitter{st: st, staging: staging, entitiesFile: entitiesFile, occurrencesFile: occurrencesFile}
+	// Stage every decision result before creating either canonical artifact.
+	// The files are opened by the first ordered commit callback.
+	var entitiesFile, occurrencesFile *os.File
+	defer func() {
+		if entitiesFile != nil {
+			_ = entitiesFile.Close()
+		}
+		if occurrencesFile != nil {
+			_ = occurrencesFile.Close()
+		}
+	}()
+	committer := compileArtifactCommitter{st: st, staging: staging}
 
 	items := make([]OrderedWorkItem[entityWorkInput], 0, len(chapters))
 	for chapterIndex, ch := range chapters {
@@ -176,7 +179,7 @@ func compileEntities(
 	}
 
 	total := 0
-	err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: 1}, func(ctx context.Context, item OrderedWorkItem[entityWorkInput]) (entityWorkOutput, error) {
+	err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: 1, StageAll: opts.DecisionClient != nil}, func(ctx context.Context, item OrderedWorkItem[entityWorkInput]) (entityWorkOutput, error) {
 		input := item.Input
 		output := entityWorkOutput{Input: input}
 		if len(input.Refs) == 0 {
@@ -185,8 +188,14 @@ func compileEntities(
 			reportProgress(opts, ProgressEvent{Layer: LayerEntities, Stage: "item-start", ChapterID: input.Chapter.ID, Current: input.ChapterIndex + 1, Total: input.ChapterTotal, Message: fmt.Sprintf("Entities %s (%d/%d): consolidating %d reverse-index candidate(s)", input.Chapter.ID, input.ChapterIndex+1, input.ChapterTotal, len(input.Refs))})
 		}
 		if len(input.Refs) > 0 {
-			candidates, err := consolidateEntitiesForChapter(ctx, p, input.Chapter, input.Refs,
-				opts.ExtractionProvider, opts.ExtractionModel, cfg, run)
+			var candidates []entityRecordCandidate
+			var err error
+			if opts.DecisionClient != nil {
+				candidates, err = decideEntitiesForChapter(ctx, p, input.Chapter, input.Refs, opts.DecisionClient, opts.DecisionModel, opts.ExtractionProvider, opts.ExtractionModel, run)
+			} else {
+				candidates, err = consolidateEntitiesForChapter(ctx, p, input.Chapter, input.Refs,
+					opts.ExtractionProvider, opts.ExtractionModel, cfg, run)
+			}
 			if err != nil {
 				return entityWorkOutput{}, err
 			}
@@ -201,6 +210,18 @@ func compileEntities(
 		}
 		return output, nil
 	}, func(ctx context.Context, result OrderedWorkResult[entityWorkOutput]) error {
+		if entitiesFile == nil {
+			var err error
+			entitiesFile, err = openAppendJSONL(p.Path(filepath.Join(project.ModelDir, "entities.jsonl")))
+			if err != nil {
+				return err
+			}
+			occurrencesFile, err = openAppendJSONL(p.Path(filepath.Join(project.ModelDir, "occurrences.jsonl")))
+			if err != nil {
+				return err
+			}
+			committer.entitiesFile, committer.occurrencesFile = entitiesFile, occurrencesFile
+		}
 		output := result.Output
 		input := output.Input
 		entities, occurrences := finalizeEntityCandidates(input.Chapter.ID, output.Candidates)
@@ -216,6 +237,370 @@ func compileEntities(
 		return total, err
 	}
 	return total, nil
+}
+
+const entityDecisionTemplateVersion = "entity-pairs-v1"
+
+type endorsedEntityPair struct {
+	a, b        int
+	typo        bool
+	probability float64
+}
+
+// decideEntitiesForChapter derives candidate surfaces from the reverse index.
+// Laya can endorse a relationship, but cannot introduce a surface or scene ID.
+func decideEntitiesForChapter(ctx context.Context, p *project.Project, ch store.ChapterRow, refs []store.ReverseIndexRef, client decision.Decider, model string, prov provider.Provider, textModel string, run *Run) ([]entityRecordCandidate, error) {
+	type surface struct {
+		name string
+		typ  string
+		refs []store.ReverseIndexRef
+	}
+	byKey := map[string]*surface{}
+	for _, ref := range refs {
+		name := strings.TrimSpace(ref.RawValue)
+		if name == "" {
+			name = strings.TrimSpace(ref.Term)
+		}
+		if name == "" || strings.TrimSpace(ref.SceneID) == "" {
+			continue
+		}
+		key := normalizeEntitySurface(name)
+		item := byKey[key]
+		if item == nil {
+			item = &surface{name: name, typ: entityTypeForRef(ref)}
+			byKey[key] = item
+		}
+		item.refs = append(item.refs, ref)
+		if item.typ == "unknown" {
+			item.typ = entityTypeForRef(ref)
+		}
+	}
+	keys := make([]string, 0, len(byKey))
+	for key := range byKey {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	answeringModel := ""
+	unknown := make([]string, 0)
+	for _, key := range keys {
+		if byKey[key].typ == "unknown" {
+			unknown = append(unknown, key)
+		}
+	}
+	for start := 0; start < len(unknown); start += 2 {
+		end := start + 2
+		if end > len(unknown) {
+			end = len(unknown)
+		}
+		batch := unknown[start:end]
+		state := make([]map[string]any, 0, len(batch))
+		questions := map[string]decision.Question{}
+		for n, key := range batch {
+			item := byKey[key]
+			fields := make([]string, 0, len(item.refs))
+			for _, ref := range item.refs {
+				fields = append(fields, ref.SourceField)
+			}
+			state = append(state, map[string]any{"item": n, "name": item.name, "source_fields": dedupeStrings(fields), "scene_count": len(entityRefSceneIDs(item.refs))})
+			questions[fmt.Sprintf("type_%d", n)] = decision.Question{Type: "choice", Instructions: fmt.Sprintf("What kind of story entity is item %d?", n), Criteria: map[string]string{"character": "person or named character", "location": "place", "organization": "institution or group", "object": "physical object or document", "event-concept": "event or abstract concept", "unknown": "insufficient context"}}
+		}
+		taskID := ids.NewTaskID()
+		req := decision.Request{Model: model, State: state, Questions: questions}
+		resp, timing, err := decideWithAudit(ctx, run, taskID, client, req)
+		status, msg := TaskStatusCompleted, ""
+		if err != nil {
+			status, msg = TaskStatusFailed, err.Error()
+		}
+		recordEntityTask(run, taskID, ch.ID, status, entityDecisionTemplateVersion, msg, timing)
+		if errors.Is(err, decision.ErrStateTruncated) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("entity type decision for %s: %w", ch.ID, err)
+		}
+		if p != nil && prov != nil {
+			ambiguous := false
+			for n := range batch {
+				a := resp.Answers[fmt.Sprintf("type_%d", n)]
+				if a.Probabilities[a.Choice] < .8 {
+					ambiguous = true
+					break
+				}
+			}
+			if ambiguous {
+				resp = clarifyDecision(ctx, p, run, taskID, client, req, resp, prov, textModel)
+			}
+		}
+		answeringModel, err = consistentDecisionModel(answeringModel, resp.Model)
+		if err != nil {
+			return nil, fmt.Errorf("entity type decision for %s: %w", ch.ID, err)
+		}
+		for n, key := range batch {
+			a := resp.Answers[fmt.Sprintf("type_%d", n)]
+			if a.Probabilities[a.Choice] >= .8 {
+				byKey[key].typ = normalizeEntityType(a.Choice)
+			}
+		}
+	}
+	parent := make([]int, len(keys))
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(i int) int {
+		for parent[i] != i {
+			i = parent[i]
+		}
+		return i
+	}
+	type pair struct{ a, b int }
+	pairs := make([]pair, 0)
+	for i := range keys {
+		for j := i + 1; j < len(keys); j++ {
+			if byKey[keys[i]].typ != byKey[keys[j]].typ && byKey[keys[i]].typ != "unknown" && byKey[keys[j]].typ != "unknown" {
+				continue
+			}
+			if likelyNamePair(keys[i], keys[j]) {
+				pairs = append(pairs, pair{i, j})
+			}
+		}
+	}
+	endorsedPairs := make([]endorsedEntityPair, 0)
+	for start := 0; start < len(pairs); start += 2 {
+		end := start + 2
+		if end > len(pairs) {
+			end = len(pairs)
+		}
+		batch := pairs[start:end]
+		state := make([]map[string]any, 0, len(batch))
+		questions := map[string]decision.Question{}
+		for n, item := range batch {
+			a, b := byKey[keys[item.a]], byKey[keys[item.b]]
+			state = append(state, map[string]any{"pair": n, "a": a.name, "b": b.name, "a_scenes": entityRefSceneIDs(a.refs), "b_scenes": entityRefSceneIDs(b.refs)})
+			questions[fmt.Sprintf("same_%d", n)] = decision.Question{Type: "choice", Instructions: fmt.Sprintf("Do names in pair %d refer to the same %s?", n, a.typ), Criteria: map[string]string{"same": "same referent", "different": "different referents", "uncertain": "insufficient evidence"}}
+			questions[fmt.Sprintf("typo_%d", n)] = decision.Question{Type: "choice", Instructions: fmt.Sprintf("Is one spelling in pair %d likely a typo of the other?", n), Criteria: map[string]string{"typo": "likely typographic error", "variant": "legitimate variant", "uncertain": "insufficient evidence"}}
+		}
+		taskID := ids.NewTaskID()
+		req := decision.Request{Model: model, State: state, Questions: questions}
+		resp, timing, err := decideWithAudit(ctx, run, taskID, client, req)
+		status, message := TaskStatusCompleted, ""
+		if err != nil {
+			status, message = TaskStatusFailed, err.Error()
+		}
+		recordEntityTask(run, taskID, ch.ID, status, entityDecisionTemplateVersion, message, timing)
+		if errors.Is(err, decision.ErrStateTruncated) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("entity decision for %s: %w", ch.ID, err)
+		}
+		if p != nil && prov != nil {
+			ambiguous := false
+			for n := range batch {
+				a := resp.Answers[fmt.Sprintf("same_%d", n)]
+				if a.Probabilities[a.Choice] < .95 {
+					ambiguous = true
+					break
+				}
+			}
+			if ambiguous {
+				resp = clarifyDecision(ctx, p, run, taskID, client, req, resp, prov, textModel)
+			}
+		}
+		answeringModel, err = consistentDecisionModel(answeringModel, resp.Model)
+		if err != nil {
+			return nil, fmt.Errorf("entity pair decision for %s: %w", ch.ID, err)
+		}
+		for n, item := range batch {
+			same := resp.Answers[fmt.Sprintf("same_%d", n)]
+			typo := resp.Answers[fmt.Sprintf("typo_%d", n)]
+			if same.Choice == "same" && same.Probabilities["same"] >= 0.95 {
+				endorsedPairs = append(endorsedPairs, endorsedEntityPair{item.a, item.b, typo.Choice == "typo" && typo.Probabilities["typo"] >= 0.95, same.Probabilities["same"]})
+			}
+		}
+	}
+	// Require every cross-group relationship to be directly endorsed. A chain
+	// of similar spellings cannot turn an unjudged or uncertain pair into a merge.
+	for _, item := range endorsedPairs {
+		ra, rb := find(item.a), find(item.b)
+		if ra == rb {
+			continue
+		}
+		conflict := false
+		for i := range keys {
+			if find(i) != ra {
+				continue
+			}
+			for j := range keys {
+				if find(j) != rb {
+					continue
+				}
+				a, b := i, j
+				if a > b {
+					a, b = b, a
+				}
+				if !isEndorsedEntityPair(a, b, endorsedPairs) {
+					conflict = true
+					break
+				}
+			}
+			if conflict {
+				break
+			}
+		}
+		if !conflict {
+			parent[rb] = ra
+		}
+	}
+	groups := map[int][]int{}
+	for i := range keys {
+		groups[find(i)] = append(groups[find(i)], i)
+	}
+	groupRoots := make([]int, 0, len(groups))
+	for root := range groups {
+		groupRoots = append(groupRoots, root)
+	}
+	sort.Ints(groupRoots)
+	generation := EntityGeneration{RunID: runID(run), Model: answeringModel, PromptVersion: entityDecisionTemplateVersion, GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
+	out := make([]entityRecordCandidate, 0, len(groups))
+	for _, root := range groupRoots {
+		members := groups[root]
+		canonical := byKey[keys[members[0]]]
+		candidate := entityRecordCandidate{Type: canonical.typ, CanonicalName: canonical.name, Generation: generation, Status: "generated"}
+		byScene := map[string]*occurrenceRecordCandidate{}
+		for _, index := range members {
+			item := byKey[keys[index]]
+			if candidate.Type == "unknown" && item.typ != "unknown" {
+				candidate.Type = item.typ
+			}
+			if index != members[0] {
+				candidate.Aliases = append(candidate.Aliases, item.name)
+			}
+			for _, ref := range item.refs {
+				occ := byScene[ref.SceneID]
+				if occ == nil {
+					occ = &occurrenceRecordCandidate{ChapterID: ch.ID, SceneID: ref.SceneID, Confidence: 1, Generation: generation, Status: "generated"}
+					byScene[ref.SceneID] = occ
+				}
+				name := strings.TrimSpace(ref.RawValue)
+				if name == "" {
+					name = strings.TrimSpace(ref.Term)
+				}
+				occ.SurfaceTexts = append(occ.SurfaceTexts, name)
+				field := strings.TrimSpace(ref.SourceField)
+				if field == "" {
+					field = strings.TrimSpace(ref.TermType)
+				}
+				occ.SourceFields = append(occ.SourceFields, field)
+			}
+		}
+		for _, endorsed := range endorsedPairs {
+			if !endorsed.typo || find(endorsed.a) != root || find(endorsed.b) != root {
+				continue
+			}
+			candidate.Flags = append(candidate.Flags, EntityFlag{Type: "possible_typo", Value: byKey[keys[endorsed.b]].name, Suggested: byKey[keys[endorsed.a]].name, Confidence: endorsed.probability})
+		}
+		sceneIDs := make([]string, 0, len(byScene))
+		for sid := range byScene {
+			sceneIDs = append(sceneIDs, sid)
+		}
+		sort.Strings(sceneIDs)
+		for _, sid := range sceneIDs {
+			occ := *byScene[sid]
+			occ.SurfaceTexts = dedupeStrings(occ.SurfaceTexts)
+			occ.SourceFields = dedupeStrings(occ.SourceFields)
+			candidate.Occurrences = append(candidate.Occurrences, occ)
+			candidate.Evidence = append(candidate.Evidence, sid)
+		}
+		out = append(out, candidate)
+	}
+	return out, nil
+}
+
+func entityTypeForRef(ref store.ReverseIndexRef) string {
+	switch strings.ToLower(strings.TrimSpace(ref.TermType)) {
+	case store.ReverseTermParticipant, store.ReverseTermPOV:
+		return "character"
+	case store.ReverseTermLocation:
+		return "location"
+	default:
+		return "unknown"
+	}
+}
+func entityRefSceneIDs(refs []store.ReverseIndexRef) []string {
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.SceneID)
+	}
+	return sortedCleanStrings(ids)
+}
+func likelyNamePair(a, b string) bool {
+	if a == b {
+		return false
+	}
+	if strings.Contains(a, b) || strings.Contains(b, a) {
+		return true
+	}
+	if len([]rune(a)) > 64 || len([]rune(b)) > 64 {
+		return false
+	}
+	return nameEditDistanceAtMostTwo([]rune(a), []rune(b))
+}
+func nameEditDistanceAtMostTwo(a, b []rune) bool {
+	if len(a)-len(b) > 2 || len(b)-len(a) > 2 {
+		return false
+	}
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		min := cur[0]
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = prev[j] + 1
+			if cur[j-1]+1 < cur[j] {
+				cur[j] = cur[j-1] + 1
+			}
+			if prev[j-1]+cost < cur[j] {
+				cur[j] = prev[j-1] + cost
+			}
+			if cur[j] < min {
+				min = cur[j]
+			}
+		}
+		if min > 2 {
+			return false
+		}
+		prev = cur
+	}
+	return prev[len(b)] <= 2
+}
+func isEndorsedEntityPair(a, b int, pairs []endorsedEntityPair) bool {
+	for _, pair := range pairs {
+		if pair.a == a && pair.b == b {
+			return true
+		}
+	}
+	return false
+}
+
+func consistentDecisionModel(previous, actual string) (string, error) {
+	actual = strings.TrimSpace(actual)
+	if actual == "" {
+		return "", fmt.Errorf("decision response did not identify the answering model")
+	}
+	if previous != "" && !strings.EqualFold(previous, actual) {
+		return "", fmt.Errorf("decision batches used different answering models %q and %q", previous, actual)
+	}
+	return actual, nil
 }
 
 func stageEntityWorkResult(staging *RunStagingStore, sequence int, output entityWorkOutput) (StagedResultRef, error) {

@@ -18,15 +18,19 @@ import (
 
 // SceneCardVerification records the result of a verification pass over a scene card.
 type SceneCardVerification struct {
-	RunID                  string `json:"run_id"`
-	Model                  string `json:"model"`
-	PromptVersion          string `json:"prompt_version"`
-	VerifiedAt             string `json:"verified_at"`
-	Supported              bool   `json:"supported"`
-	SupportLevel           string `json:"support_level"`
-	EpistemicType          string `json:"epistemic_type"`
-	Overstatement          string `json:"overstatement,omitempty"`
-	MissingCounterevidence bool   `json:"missing_counterevidence"`
+	RunID                  string               `json:"run_id"`
+	Model                  string               `json:"model"`
+	PromptVersion          string               `json:"prompt_version"`
+	VerifiedAt             string               `json:"verified_at"`
+	Supported              bool                 `json:"supported"`
+	SupportLevel           string               `json:"support_level"`
+	EpistemicType          string               `json:"epistemic_type"`
+	Overstatement          string               `json:"overstatement,omitempty"`
+	MissingCounterevidence bool                 `json:"missing_counterevidence"`
+	ClaimDecisions         []SceneClaimDecision `json:"claim_decisions,omitempty"`
+	ConsistencyProbability float64              `json:"consistency_probability,omitempty"`
+	NeedsReview            bool                 `json:"needs_review,omitempty"`
+	DecisionStatus         string               `json:"decision_status,omitempty"`
 }
 
 type rawVerification struct {
@@ -60,6 +64,7 @@ func compileVerification(
 	mode := verificationModeForLayer(opts)
 	total := 0
 	sequence := 0
+	items := make([]OrderedWorkItem[verificationWorkInput], 0)
 	for chapterIndex, ch := range chapters {
 		scenes, err := st.ScenesByChapter(ch.ID)
 		if err != nil {
@@ -72,7 +77,6 @@ func compileVerification(
 		reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "chapter-start", ChapterID: ch.ID, Current: chapterIndex + 1, Total: len(chapters), Message: fmt.Sprintf("Verification %s (%d/%d): checking %d scene(s)", ch.ID, chapterIndex+1, len(chapters), len(scenes))})
 
 		cardsSeen := 0
-		items := make([]OrderedWorkItem[verificationWorkInput], 0, len(scenes))
 		for sceneIndex, sc := range scenes {
 			card, err := st.InspectSceneCard(sc.ID)
 			if errors.Is(err, store.ErrNotFound) {
@@ -116,44 +120,47 @@ func compileVerification(
 		if opts.Layer == LayerVerification && cardsSeen == 0 {
 			return total, fmt.Errorf("no scene cards found for chapter %s; run 'story compile --layer scene-cards' first", ch.ID)
 		}
+	}
 
-		err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: 1}, func(ctx context.Context, item OrderedWorkItem[verificationWorkInput]) (verificationWorkOutput, error) {
-			input := item.Input
-			verification, err := verifySceneCard(ctx, p, input.Card, input.EvidenceParagraphs,
-				opts.VerificationProvider, opts.VerificationModel, cfg, run)
-			if err != nil {
-				return verificationWorkOutput{}, fmt.Errorf("verify scene card %s: %w", input.Card.SceneID, err)
-			}
-			updated := input.Card
-			updated.Verification = &verification
-			updated.Status = verificationStatus(verification.Supported, p.Config.Compile.AutoAcceptVerified)
-			output := verificationWorkOutput{
-				Input:        input,
-				Verification: verification,
-				Updated:      updated,
-			}
-			if staging != nil {
-				ref, err := stageVerificationWorkResult(staging, item.Sequence, output)
-				if err != nil {
-					return verificationWorkOutput{}, err
-				}
-				output.Staged = ref
-			}
-			return output, nil
-		}, func(ctx context.Context, result OrderedWorkResult[verificationWorkOutput]) error {
-			output := result.Output
-			input := output.Input
-			reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "item-start", ChapterID: input.ChapterID, SceneID: input.Scene.ID, Current: input.SceneIndex + 1, Total: input.SceneTotal, Message: fmt.Sprintf("Verification %s %d/%d: verifying scene card", input.Scene.ID, input.SceneIndex+1, input.SceneTotal)})
-			if err := committer.CommitVerification(output); err != nil {
-				return err
-			}
-			total++
-			reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "item-complete", ChapterID: input.ChapterID, SceneID: input.Scene.ID, Current: input.SceneIndex + 1, Total: input.SceneTotal, Message: fmt.Sprintf("Verification %s %d/%d: completed (%s)", input.Scene.ID, input.SceneIndex+1, input.SceneTotal, output.Updated.Status)})
-			return nil
-		})
+	err = RunOrderedWork(ctx, items, OrderedExecutorOptions{WorkerLimit: 1, StageAll: true}, func(ctx context.Context, item OrderedWorkItem[verificationWorkInput]) (verificationWorkOutput, error) {
+		input := item.Input
+		verification, err := verifySceneCard(ctx, p, input.Card, input.EvidenceParagraphs,
+			opts.VerificationProvider, opts.VerificationModel, cfg, run)
 		if err != nil {
-			return total, err
+			return verificationWorkOutput{}, fmt.Errorf("verify scene card %s: %w", input.Card.SceneID, err)
 		}
+		updated := input.Card
+		updated.Verification = &verification
+		updated.Status = verification.DecisionStatus
+		if updated.Status == "" {
+			updated.Status = verificationStatus(verification.Supported)
+		}
+		output := verificationWorkOutput{
+			Input:        input,
+			Verification: verification,
+			Updated:      updated,
+		}
+		if staging != nil {
+			ref, err := stageVerificationWorkResult(staging, item.Sequence, output)
+			if err != nil {
+				return verificationWorkOutput{}, err
+			}
+			output.Staged = ref
+		}
+		return output, nil
+	}, func(ctx context.Context, result OrderedWorkResult[verificationWorkOutput]) error {
+		output := result.Output
+		input := output.Input
+		reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "item-start", ChapterID: input.ChapterID, SceneID: input.Scene.ID, Current: input.SceneIndex + 1, Total: input.SceneTotal, Message: fmt.Sprintf("Verification %s %d/%d: verifying scene card", input.Scene.ID, input.SceneIndex+1, input.SceneTotal)})
+		if err := committer.CommitVerification(output); err != nil {
+			return err
+		}
+		total++
+		reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "item-complete", ChapterID: input.ChapterID, SceneID: input.Scene.ID, Current: input.SceneIndex + 1, Total: input.SceneTotal, Message: fmt.Sprintf("Verification %s %d/%d: completed (%s)", input.Scene.ID, input.SceneIndex+1, input.SceneTotal, output.Updated.Status)})
+		return nil
+	})
+	if err != nil {
+		return total, err
 	}
 	return total, nil
 }
@@ -182,6 +189,9 @@ func verifySceneCard(
 	cfg sceneDetectConfig,
 	run *Run,
 ) (SceneCardVerification, error) {
+	if cfg.DecisionClient != nil {
+		return verifySceneCardWithDecision(ctx, p, card, evidenceParagraphs, prov, model, cfg, run)
+	}
 	if prov == nil {
 		return SceneCardVerification{}, fmt.Errorf("no LLM provider: cannot verify scene card %s", card.SceneID)
 	}
@@ -348,12 +358,9 @@ func verificationEvidenceParagraphs(st *store.Store, scene store.SceneRow, evide
 	return out, nil
 }
 
-func verificationStatus(supported, autoAccept bool) string {
+func verificationStatus(supported bool) string {
 	if !supported {
 		return "rejected"
-	}
-	if autoAccept {
-		return "accepted"
 	}
 	return "verified"
 }

@@ -71,8 +71,8 @@ func TestSyncDefaultsRestoresMissingBlankAndUnversionedPrompts(t *testing.T) {
 	if action := syncActionFor(report, RecordVerification); action != SyncActionRestored {
 		t.Fatalf("missing prompt action = %q, want %q", action, SyncActionRestored)
 	}
-	if version := VersionFromText(readPromptForTest(t, dir, SceneExtraction)); version != "scene-extraction-v1" {
-		t.Fatalf("blank prompt restored version = %q, want scene-extraction-v1", version)
+	if version := VersionFromText(readPromptForTest(t, dir, SceneExtraction)); version != "scene-extraction-v2" {
+		t.Fatalf("blank prompt restored version = %q, want scene-extraction-v2", version)
 	}
 	if action := syncActionFor(report, SceneExtraction); action != SyncActionRestored {
 		t.Fatalf("blank prompt action = %q, want %q", action, SyncActionRestored)
