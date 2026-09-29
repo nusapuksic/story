@@ -95,6 +95,65 @@ func TestRebuildRestoresScenesAndCardsFromJSONL(t *testing.T) {
 	}
 }
 
+func TestRebuildDerivesSceneCardEvidenceFromClaims(t *testing.T) {
+	p, p1, p2, p3 := newProjectWithChapter(t)
+	writeScenesJSONL(t, p, []any{
+		map[string]any{
+			"record_type": "scene", "id": "sc-01", "chapter_id": "ch-0001",
+			"paragraph_start": p1, "paragraph_end": p3, "ordinal": 1,
+			"boundary_source": "chapter_end", "status": "generated",
+		},
+		map[string]any{
+			"record_type": "chapter_snapshot", "chapter_id": "ch-0001",
+			"scene_count": 1, "committed_at": "2024-01-01T00:00:00Z",
+		},
+		map[string]any{
+			"record_type": "scene_card", "scene_id": "sc-01",
+			"title": "Mara", "summary": "Mara acts.", "status": "generated",
+			"claims": []any{
+				map[string]any{"statement": "First claim", "evidence": []string{p2, p1}},
+				map[string]any{"statement": "Second claim", "evidence": []string{p2, p3}},
+			},
+		},
+	})
+
+	if err := store.Rebuild(p); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	card, err := openProjectStore(t, p).InspectSceneCard("sc-01")
+	if err != nil {
+		t.Fatalf("InspectSceneCard: %v", err)
+	}
+	if want := []string{p2, p1, p3}; !reflect.DeepEqual(card.Evidence, want) {
+		t.Fatalf("derived evidence = %v, want %v", card.Evidence, want)
+	}
+}
+
+func TestRebuildRejectsInvalidSceneClaimEvidence(t *testing.T) {
+	p, p1, _, p3 := newProjectWithChapter(t)
+	writeScenesJSONL(t, p, []any{
+		map[string]any{
+			"record_type": "scene", "id": "sc-01", "chapter_id": "ch-0001",
+			"paragraph_start": p1, "paragraph_end": p3, "ordinal": 1,
+			"boundary_source": "chapter_end", "status": "generated",
+		},
+		map[string]any{
+			"record_type": "chapter_snapshot", "chapter_id": "ch-0001",
+			"scene_count": 1, "committed_at": "2024-01-01T00:00:00Z",
+		},
+		map[string]any{
+			"record_type": "scene_card", "scene_id": "sc-01",
+			"title": "Mara", "summary": "Mara acts.", "status": "generated",
+			"claims": []any{map[string]any{"statement": "Unsupported", "evidence": []string{"p-missing"}}},
+		},
+	})
+
+	err := store.Rebuild(p)
+	if err == nil || !strings.Contains(err.Error(), `references missing evidence paragraph "p-missing"`) {
+		t.Fatalf("Rebuild error = %v, want missing claim evidence error", err)
+	}
+}
+
 func TestRebuildRestoresSummariesFromJSONL(t *testing.T) {
 	p, p1, _, _ := newProjectWithChapter(t)
 	writeSummariesJSONL(t, p, []any{

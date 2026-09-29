@@ -273,17 +273,17 @@ func decodeVerificationContent(content string) (rawVerification, error) {
 
 func buildSceneCardVerificationPrompt(card SceneCardRecord, evidenceParagraphs []store.ParagraphRow) string {
 	type proposedSceneCard struct {
-		RecordType   string   `json:"record_type"`
-		SceneID      string   `json:"scene_id"`
-		Title        string   `json:"title"`
-		Summary      string   `json:"summary"`
-		POV          []string `json:"pov,omitempty"`
-		Themes       []string `json:"themes,omitempty"`
-		Entities     []string `json:"entities,omitempty"`
-		Participants []string `json:"participants,omitempty"`
-		Locations    []string `json:"locations,omitempty"`
-		Unresolved   []string `json:"unresolved,omitempty"`
-		Evidence     []string `json:"evidence"`
+		RecordType   string       `json:"record_type"`
+		SceneID      string       `json:"scene_id"`
+		Title        string       `json:"title"`
+		Summary      string       `json:"summary"`
+		POV          []string     `json:"pov,omitempty"`
+		Themes       []string     `json:"themes,omitempty"`
+		Entities     []string     `json:"entities,omitempty"`
+		Participants []string     `json:"participants,omitempty"`
+		Locations    []string     `json:"locations,omitempty"`
+		Unresolved   []string     `json:"unresolved,omitempty"`
+		Claims       []SceneClaim `json:"claims,omitempty"`
 	}
 	payload := proposedSceneCard{
 		RecordType:   "scene_card",
@@ -296,7 +296,7 @@ func buildSceneCardVerificationPrompt(card SceneCardRecord, evidenceParagraphs [
 		Participants: card.Participants,
 		Locations:    card.Locations,
 		Unresolved:   card.Unresolved,
-		Evidence:     card.Evidence,
+		Claims:       card.Claims,
 	}
 	data, _ := json.MarshalIndent(payload, "", "  ")
 
@@ -322,6 +322,11 @@ func sceneCardRecordFromRow(row store.SceneCardRow) SceneCardRecord {
 	rec.Title = row.Title
 	rec.Summary = row.Summary
 	rec.Evidence = row.Evidence
+	if len(rec.Claims) == 0 && len(row.Evidence) > 0 && strings.TrimSpace(row.Summary) != "" {
+		// Older indexed cards kept citations only at card level. Preserve them
+		// when verification writes the card in the claim-cited JSON shape.
+		rec.Claims = []SceneClaim{{Statement: row.Summary, Evidence: row.Evidence}}
+	}
 	if rec.Generation.RunID == "" {
 		rec.Generation.RunID = row.GenerationRun
 	}

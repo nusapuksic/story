@@ -16,7 +16,7 @@ func DecisionTemplateSignature(p *project.Project) string {
 	clarification := loadCompilerPrompt(p, storyprompts.DecisionQuestions)
 	extraction := loadCompilerPrompt(p, storyprompts.SceneExtraction)
 	parts := []string{
-		"scene-card-claim-schema-v3",
+		"scene-card-claim-schema-v4",
 		boundaryDecisionVersion,
 		claimDecisionVersion,
 		entityDecisionTemplateVersion,

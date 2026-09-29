@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -50,6 +51,56 @@ func TestV2SceneCardRejectsWrappedOrUncitedResponse(t *testing.T) {
 	card, err := parseSceneCardResponseWithSchema(valid, "sc-1", allowed, paragraphs, "run", "model", "scene-extraction-v2", true)
 	if err != nil || len(card.Claims) != 1 || len(card.Participants) != 1 {
 		t.Fatalf("valid v2 card: %#v, %v", card, err)
+	}
+}
+
+func TestSceneCardCitationsStayOnClaims(t *testing.T) {
+	content := `{"title":"The door","summary":"Mara opens the door.","claims":[{"statement":"Mara opens the door.","evidence":["p-1"]}]}`
+	card, err := parseSceneCardResponseWithSchema(content, "sc-1", map[string]bool{"p-1": true}, nil, "run", "model", "scene-extraction-v3", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(card.Evidence) != 1 || card.Evidence[0] != "p-1" {
+		t.Fatalf("derived citations = %v, want [p-1]", card.Evidence)
+	}
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shape map[string]json.RawMessage
+	if err := json.Unmarshal(data, &shape); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := shape["evidence"]; exists {
+		t.Fatalf("scene card has a top-level evidence property: %s", data)
+	}
+	if _, exists := shape["claims"]; !exists {
+		t.Fatalf("scene card lost claim citations: %s", data)
+	}
+	if card.SceneID != "sc-1" {
+		t.Fatalf("scene link = %q, want sc-1", card.SceneID)
+	}
+}
+
+func TestLegacySceneCardEvidenceMovesToClaim(t *testing.T) {
+	content := `{"title":"The door","summary":"Mara opens the door.","evidence":["p-1"]}`
+	card, err := parseSceneCardResponseWithSchema(content, "sc-1", map[string]bool{"p-1": true}, nil, "run", "model", "scene-extraction-v3", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(card.Claims) != 1 || len(card.Claims[0].Evidence) != 1 || card.Claims[0].Evidence[0] != "p-1" {
+		t.Fatalf("legacy citations were not moved to a claim: %+v", card.Claims)
+	}
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shape map[string]json.RawMessage
+	if err := json.Unmarshal(data, &shape); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := shape["evidence"]; exists {
+		t.Fatalf("legacy card retained a top-level evidence property: %s", data)
 	}
 }
 

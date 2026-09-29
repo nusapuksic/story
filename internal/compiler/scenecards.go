@@ -31,17 +31,19 @@ const (
 
 // SceneCardRecord represents one scene card in model/scenes.jsonl.
 type SceneCardRecord struct {
-	RecordType   string                 `json:"record_type"` // "scene_card"
-	SceneID      string                 `json:"scene_id"`
-	Title        string                 `json:"title"`
-	Summary      string                 `json:"summary"`
-	POV          []string               `json:"pov,omitempty"`
-	Themes       []string               `json:"themes,omitempty"`
-	Entities     []string               `json:"entities,omitempty"`
-	Participants []string               `json:"participants,omitempty"`
-	Locations    []string               `json:"locations,omitempty"`
-	Unresolved   []string               `json:"unresolved,omitempty"`
-	Evidence     []string               `json:"evidence"`
+	RecordType   string   `json:"record_type"` // "scene_card"
+	SceneID      string   `json:"scene_id"`
+	Title        string   `json:"title"`
+	Summary      string   `json:"summary"`
+	POV          []string `json:"pov,omitempty"`
+	Themes       []string `json:"themes,omitempty"`
+	Entities     []string `json:"entities,omitempty"`
+	Participants []string `json:"participants,omitempty"`
+	Locations    []string `json:"locations,omitempty"`
+	Unresolved   []string `json:"unresolved,omitempty"`
+	// Evidence is a derived list of cited paragraph IDs for the index and legacy callers.
+	// Scene card JSON keeps citations beside their claims instead.
+	Evidence     []string               `json:"-"`
 	Claims       []SceneClaim           `json:"claims,omitempty"`
 	Generation   SceneCardGeneration    `json:"generation"`
 	Verification *SceneCardVerification `json:"verification,omitempty"`
@@ -645,8 +647,8 @@ func parseSceneCardResponseWithSchema(
 	}
 	title := strings.TrimSpace(string(raw.Title))
 	summary := strings.TrimSpace(string(raw.Summary))
-	if strict && (title == "" || summary == "" || len(raw.Evidence) == 0 || len(raw.Claims) == 0) {
-		return nil, fmt.Errorf("scene card for %s: title, summary, evidence, and 1-4 cited claims are required", sceneID)
+	if strict && (title == "" || summary == "" || len(raw.Claims) == 0) {
+		return nil, fmt.Errorf("scene card for %s: title, summary, and 1-4 cited claims are required", sceneID)
 	}
 	if summary == "" {
 		summary = deriveSceneCardSummary(title, paragraphs, sceneID)
@@ -654,14 +656,15 @@ func parseSceneCardResponseWithSchema(
 	if title == "" {
 		title = deriveSceneCardTitle(summary, sceneID)
 	}
-	// Validate evidence paragraph IDs.
-	evidence := []string(raw.Evidence)
-	for _, pid := range evidence {
+	// Validate legacy card-level citations, even though new cards keep citations
+	// only on claims. They are used when an older response has no claims.
+	for _, pid := range raw.Evidence {
 		if !pidSet[pid] {
 			return nil, fmt.Errorf("scene card for %s: evidence cites unknown paragraph ID %q", sceneID, pid)
 		}
 	}
 	claims := make([]SceneClaim, 0, len(raw.Claims))
+	evidence := make([]string, 0)
 	if len(raw.Claims) > 4 {
 		return nil, fmt.Errorf("scene card for %s: too many claims (%d); maximum is four", sceneID, len(raw.Claims))
 	}
@@ -677,6 +680,11 @@ func parseSceneCardResponseWithSchema(
 		}
 		claims = append(claims, SceneClaim{Statement: statement, Evidence: []string(claim.Evidence)})
 		evidence = append(evidence, claim.Evidence...)
+	}
+	if len(claims) == 0 && len(raw.Evidence) > 0 {
+		// Preserve citations from legacy extraction responses in the new shape.
+		claims = append(claims, SceneClaim{Statement: summary, Evidence: []string(raw.Evidence)})
+		evidence = append(evidence, raw.Evidence...)
 	}
 	evidence = dedupeStrings(evidence)
 
@@ -716,16 +724,13 @@ func validateStrictSceneCardJSON(content, sceneID string) error {
 			return fmt.Errorf("scene card for %s: required %q must be a nonempty string; return one scene card object, not a wrapper", sceneID, field)
 		}
 	}
-	for _, field := range []string{"pov", "themes", "entities", "participants", "locations", "unresolved", "evidence"} {
+	for _, field := range []string{"pov", "themes", "entities", "participants", "locations", "unresolved"} {
 		if len(shape[field]) == 0 {
-			if field == "evidence" {
-				return fmt.Errorf("scene card for %s: required %q field is missing", sceneID, field)
-			}
 			continue
 		}
 		var values []string
-		if err := json.Unmarshal(shape[field], &values); err != nil || (field == "evidence" && len(values) == 0) {
-			return fmt.Errorf("scene card for %s: %q must be an array of strings%s", sceneID, field, map[bool]string{true: " with at least one paragraph ID", false: ""}[field == "evidence"])
+		if err := json.Unmarshal(shape[field], &values); err != nil {
+			return fmt.Errorf("scene card for %s: %q must be an array of strings", sceneID, field)
 		}
 	}
 	var claims []struct {
@@ -950,8 +955,8 @@ func buildSceneCardPrompt(scene store.SceneRow, paragraphs []store.ParagraphRow)
 	sb.WriteString(scene.ID)
 	sb.WriteString("\n")
 	sb.WriteString("Return JSON matching the schema:\n")
-	sb.WriteString(`{"title":"...","summary":"...","pov":[],"themes":[],"entities":[],"participants":[],"locations":[],"unresolved":[],"evidence":["p-..."],"claims":[{"statement":"...","evidence":["p-..."]}]}`)
-	sb.WriteString("\nReturn exactly one scene card object with these keys. Use empty arrays when a list has no supported values. Title, summary, evidence, and 1-4 claims are required.")
+	sb.WriteString(`{"title":"...","summary":"...","pov":[],"themes":[],"entities":[],"participants":[],"locations":[],"unresolved":[],"claims":[{"statement":"...","evidence":["p-..."]}]}`)
+	sb.WriteString("\nReturn exactly one scene card object with these keys. Use empty arrays when a list has no supported values. Title, summary, and 1-4 claims with paragraph IDs are required. Do not add a top-level evidence field.")
 	sb.WriteString("\nUse themes for motifs or ideas. Use entities for named people, places, organizations, objects, or concepts, whether or not they are present; participants are the actors present in this scene.")
 	sb.WriteString("\n\nCite paragraph IDs for every concrete statement. Use only IDs from the allowed list below.")
 	sb.WriteString("\n\nAllowed evidence paragraph IDs:\n")

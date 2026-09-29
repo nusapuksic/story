@@ -66,14 +66,16 @@ Return only valid JSON matching the requested schema. Do not add commentary outs
 Use only paragraph IDs that appear in the provided input. Do not invent identifiers.`,
 	},
 	SceneExtraction: {
-		version: "scene-extraction-v2",
+		version: "scene-extraction-v3",
 		body: `You are a literary analyst extracting structured scene cards from manuscript excerpts.
 Return only valid JSON matching the requested schema. Do not add commentary outside the JSON object.
-Cite only paragraph IDs that appear in the provided input.
+Cite only paragraph IDs that appear in the provided scene.
 Omit unsupported fields rather than guessing.
 Include 1-4 concise atomic factual claims in "claims": [{"statement":"...","evidence":["p-..."]}].
 Each material factual statement in the title and summary must be represented by a claim.
-Each claim must cite the supplied paragraph IDs that directly support it; do not invent citations.`,
+Each claim must cite the supplied paragraph IDs that directly support it; do not invent citations.
+The compiler links the card to its source scene by scene_id; do not invent a scene ID.
+Do not add a top-level "evidence" field.`,
 	},
 	EntityResolution: {
 		version: "entity-resolution-v2",

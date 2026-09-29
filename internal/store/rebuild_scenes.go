@@ -23,11 +23,16 @@ type sceneJSONLRecord struct {
 }
 
 type sceneCardJSONLRecord struct {
-	RecordType string   `json:"record_type"`
-	SceneID    string   `json:"scene_id"`
-	Title      string   `json:"title"`
-	Summary    string   `json:"summary"`
-	Evidence   []string `json:"evidence"`
+	RecordType string `json:"record_type"`
+	SceneID    string `json:"scene_id"`
+	Title      string `json:"title"`
+	Summary    string `json:"summary"`
+	// Evidence is retained only to replay cards written before citations moved
+	// into claims. New cards derive the indexed evidence from claim citations.
+	Evidence []string `json:"evidence"`
+	Claims   []struct {
+		Evidence []string `json:"evidence"`
+	} `json:"claims"`
 	Generation struct {
 		RunID         string `json:"run_id"`
 		Model         string `json:"model"`
@@ -338,7 +343,20 @@ func (s *Store) IndexScenesJSONL(path string) (retErr error) {
 		if strings.EqualFold(strings.TrimSpace(rec.Status), "skipped") {
 			continue
 		}
-		for _, pid := range rec.Evidence {
+		evidence := rec.Evidence
+		if len(rec.Claims) > 0 {
+			evidence = make([]string, 0)
+			seen := make(map[string]bool)
+			for _, claim := range rec.Claims {
+				for _, pid := range claim.Evidence {
+					if !seen[pid] {
+						evidence = append(evidence, pid)
+						seen[pid] = true
+					}
+				}
+			}
+		}
+		for _, pid := range evidence {
 			p, ok := paragraphs[pid]
 			if !ok {
 				return fmt.Errorf("index scenes jsonl: %s:%d: scene_card %s references missing evidence paragraph %q", path, cand.line, rec.SceneID, pid)
@@ -349,7 +367,7 @@ func (s *Store) IndexScenesJSONL(path string) (retErr error) {
 				return fmt.Errorf("index scenes jsonl: %s:%d: scene_card %s evidence paragraph %q not in scene range", path, cand.line, rec.SceneID, pid)
 			}
 		}
-		evidenceJSON, err := json.Marshal(rec.Evidence)
+		evidenceJSON, err := json.Marshal(evidence)
 		if err != nil {
 			return fmt.Errorf("index scenes jsonl: %w", err)
 		}
