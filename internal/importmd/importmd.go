@@ -13,6 +13,7 @@ import (
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/project"
+	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
 )
 
@@ -81,6 +82,12 @@ type preparedImport struct {
 // import record and returns ErrAmbiguousOrder without changing the canonical
 // manuscript.
 func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
+	release, err := reviewlog.LockProject(p.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("lock project for import: %w", err)
+	}
+	defer release()
+
 	runID := ids.NewImportRunID()
 	res := &Result{RunID: runID, DryRun: opts.DryRun}
 

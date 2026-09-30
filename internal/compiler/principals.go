@@ -265,8 +265,7 @@ func compilePrincipals(
 		return 0, err
 	}
 
-	identityPath := p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl"))
-	identities, identitySnapshot, identityErr := ReadLatestCharacterIdentities(identityPath)
+	identities, identitySnapshot, identityErr := ReadEffectiveCharacterIdentities(p)
 	if identityErr != nil {
 		return 0, identityErr
 	}

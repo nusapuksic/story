@@ -108,16 +108,21 @@ func runAsk(ctx context.Context, question, mode, chapterID string, maxEvidence i
 	if err != nil {
 		return fail(err)
 	}
+	excludeEntities, err := entityContextNeedsRefresh(p, chapterID)
+	if err != nil {
+		return fail(err)
+	}
 
 	opts := query.Options{
-		QueryRunID:       recorder.id(),
-		Mode:             mode,
-		ChapterID:        chapterID,
-		MaxEvidence:      maxEvidence,
-		IncludeGenerated: includeGenerated,
-		PromptsDir:       p.Path(project.PromptsDir),
-		Summaries:        summaries,
-		CharacterRoles:   characterRoles,
+		QueryRunID:           recorder.id(),
+		Mode:                 mode,
+		ChapterID:            chapterID,
+		MaxEvidence:          maxEvidence,
+		IncludeGenerated:     includeGenerated,
+		PromptsDir:           p.Path(project.PromptsDir),
+		Summaries:            summaries,
+		CharacterRoles:       characterRoles,
+		ExcludeEntityContext: excludeEntities,
 	}
 
 	ans, err := query.Ask(ctx, st, &askRecordingProvider{inner: prov, recorder: recorder}, model, question, opts)

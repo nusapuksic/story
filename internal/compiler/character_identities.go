@@ -16,6 +16,7 @@ import (
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
 	"github.com/nusapuksic/story/internal/provider"
+	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
 )
 
@@ -770,6 +771,54 @@ func ReadLatestCharacterIdentities(path string) ([]CharacterIdentityRecord, *Cha
 		return nil, nil, err
 	}
 	return latest, snapOut, nil
+}
+
+// ReadEffectiveCharacterIdentities overlays the author-reviewed identity
+// snapshot for downstream compilation. The generated snapshot remains intact
+// so a later compile can detect changed base content.
+func ReadEffectiveCharacterIdentities(p *project.Project) ([]CharacterIdentityRecord, *CharacterIdentitiesSnapshotRecord, error) {
+	records, snapshot, err := ReadLatestCharacterIdentities(p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
+	if err != nil || snapshot == nil {
+		return records, snapshot, err
+	}
+	base, err := json.Marshal(records)
+	if err != nil {
+		return nil, nil, err
+	}
+	hash, err := reviewlog.Hash(base)
+	if err != nil {
+		return nil, nil, err
+	}
+	events, err := reviewlog.Load(p.Path(filepath.Join(project.ReviewsDir, "decisions.jsonl")))
+	if err != nil {
+		return nil, nil, err
+	}
+	state, err := reviewlog.Resolve(events, "character_identities", hash)
+	if err != nil {
+		return nil, nil, err
+	}
+	if state.Stale || state.LastEvent == nil {
+		return records, snapshot, nil
+	}
+	// A saved draft is visible to the author but has not been accepted as
+	// downstream compile input. Continue from the generated snapshot.
+	if state.Status == "draft" {
+		return records, snapshot, nil
+	}
+	if state.Status == "rejected" || state.Status == "superseded" {
+		return nil, nil, fmt.Errorf("character identities were %s in author review", state.Status)
+	}
+	if len(state.Replacement) > 0 {
+		if err := json.Unmarshal(state.Replacement, &records); err != nil {
+			return nil, nil, fmt.Errorf("read reviewed character identities: %w", err)
+		}
+	}
+	if state.Status == "accepted" {
+		for i := range records {
+			records[i].Status = state.Status
+		}
+	}
+	return records, snapshot, nil
 }
 func recordCharacterIdentityTask(run *Run, taskID, taskType, status, promptVersion, errMsg string, timings ...taskTiming) {
 	if run == nil {

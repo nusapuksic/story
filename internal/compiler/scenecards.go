@@ -656,11 +656,13 @@ func parseSceneCardResponseWithSchema(
 	if title == "" {
 		title = deriveSceneCardTitle(summary, sceneID)
 	}
-	// Validate legacy card-level citations, even though new cards keep citations
-	// only on claims. They are used when an older response has no claims.
-	for _, pid := range raw.Evidence {
-		if !pidSet[pid] {
-			return nil, fmt.Errorf("scene card for %s: evidence cites unknown paragraph ID %q", sceneID, pid)
+	// Top-level evidence is only a compatibility fallback for old nonstrict
+	// responses. When claims exist, their citations are the canonical evidence.
+	if len(raw.Claims) == 0 && !strict {
+		for _, pid := range raw.Evidence {
+			if !pidSet[pid] {
+				return nil, fmt.Errorf("scene card for %s: evidence cites unknown paragraph ID %q", sceneID, pid)
+			}
 		}
 	}
 	claims := make([]SceneClaim, 0, len(raw.Claims))

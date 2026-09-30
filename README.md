@@ -8,7 +8,8 @@ The authoritative specification is [docs/cli-spec.md](docs/cli-spec.md).
 The basic loop is: 
 - initialize a project folder, 
 - import a Markdown manuscript, 
-- compile generated artifacts from the canonical manuscript, then 
+- compile generated artifacts from the canonical manuscript,
+- review and correct the compiled records, then
 - search and ask questions against those artifacts.
 
 After import, edit the canonical files inside the project `manuscript/` folder. When you change the manuscript, rebuild the index and regenerate the affected artifacts before relying on search or answers again. 
@@ -187,7 +188,31 @@ Each command below is shown for Windows PowerShell first, then macOS/Linux.
    ./story --project ~/story-projects/my-novel compile
    ```
 
-12. Ask a question about the story.
+   With no `--layer`, compile runs the layers in order: scenes, scene cards,
+   verification (when enabled), entities, character identities, principals,
+   then summaries. `--layer` runs only the named layer. For example, a
+   `--layer scene-cards --chapter ch-0001 --force` run corrects those cards but
+   does not rebuild entities, identities, or principals. After reviewing card
+   corrections, run the dependent layers explicitly, or run `compile` with no
+   `--layer` to process the full pipeline. The final “built” counts describe
+   work performed in that run; zero can mean an existing layer was reused.
+
+12. Review the compiled records.
+
+   Open the terminal queue to inspect scene cards, summaries, and character
+   identities beside their evidence. Save an edit to create a draft, then
+   accept it explicitly. Use `review list` and `review show` in scripts or
+   terminals that do not support the interactive view.
+
+   ```powershell
+   .\story.exe --project "C:\Users\YourName\story-projects\my-novel" review
+   ```
+
+   ```bash
+   ./story --project ~/story-projects/my-novel review
+   ```
+
+13. Ask a question about the story.
 
    Retrieves evidence from the local index, sends the question to the configured discussion model, and validates cited paragraph IDs in the answer. Args/options: `--project` points at the project folder; the quoted text is your question.
 
@@ -320,6 +345,8 @@ These examples use `./story` for a binary in the current folder. In Windows Powe
 ./story --project ./my-novel index rebuild
 ./story --project ./my-novel compile
 ./story --project ./my-novel compile status
+./story --project ./my-novel review
+./story --project ./my-novel review list
 ./story --project ./my-novel compile --layer scenes
 ./story --project ./my-novel compile --layer scene-cards
 ./story --project ./my-novel compile --strict-extraction
@@ -340,6 +367,8 @@ Markdown import accepts either a folder of chapter files or one continuous `.md`
 For a continuous manuscript with a title page, dedication, notes, or other front matter before the first real chapter, front matter is ignored by default once the first chapter boundary is detected. Use a precise chapter selector such as `--chapter-heading-level 2` or `--chapter-regex <regex>` when needed; pass `--ignore-before-first-chapter=false` only if you want import to reject non-empty text before chapter one.
 
 The SQLite index at `.story/index.sqlite` is a rebuildable projection of the canonical project files; deleting it never loses data (`story index rebuild` reconstructs it).
+
+`story review` opens a terminal review queue after compilation. It prioritizes fallback scene cards and records needing review, then lets you read scene cards, summaries, and character identities beside their source evidence. You can save a correction as a draft, then explicitly accept or reject the reviewed version. Review makes no model calls. Decisions are kept in `reviews/decisions.jsonl` and restored by `story index rebuild`; generated originals remain available for comparison. If a later compile replaces a reviewed record, the earlier decision becomes stale and must be revisited. `story review list` and `story review show <target>` provide a noninteractive view.
 
 The index also contains a rebuildable reverse index from scene-card themes, entities, participants, POVs, locations, and unresolved questions. Use `story inspect index <type> <term-or-prefix>` to inspect literal terms and their supporting scene-card refs.
 

@@ -133,6 +133,10 @@ type Options struct {
 	// CharacterRoles are generated book-level character role records to include
 	// for character inventory, profile, and development questions.
 	CharacterRoles []CharacterRoleContext
+	// ExcludeEntityContext suppresses compiled entity candidates when reviewed
+	// card signals have made that derived layer stale. Paragraphs and current
+	// trusted cards remain available as evidence.
+	ExcludeEntityContext bool
 }
 
 // rawAnswer is the LLM response structure before validation.
@@ -275,9 +279,12 @@ func Ask(
 		return nil, ErrInsufficientEvidence
 	}
 
-	entityContext, err := entityContextForQuestion(st, question, opts.Mode, opts.ChapterID, intent, ret.Entities)
-	if err != nil {
-		return nil, fmt.Errorf("entity context: %w", err)
+	var entityContext []EntityContext
+	if !opts.ExcludeEntityContext {
+		entityContext, err = entityContextForQuestion(st, question, opts.Mode, opts.ChapterID, intent, ret.Entities)
+		if err != nil {
+			return nil, fmt.Errorf("entity context: %w", err)
+		}
 	}
 	packet, err := buildEvidencePacket(ctx, st, prov, model, question, opts, intent, ret, paragraphs, entityContext, usedParagraphFallback, cardPolicy)
 	if err != nil {

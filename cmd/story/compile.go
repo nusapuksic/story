@@ -398,7 +398,7 @@ func newCompileStatusCmd() *cobra.Command {
 				return err
 			}
 			roles, principalRoles, err := indexedCharacterRoleCounts(p)
-			identities, _, err := compiler.ReadLatestCharacterIdentities(p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
+			identities, _, err := compiler.ReadEffectiveCharacterIdentities(p)
 			if err != nil {
 				return err
 			}

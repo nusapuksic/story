@@ -410,6 +410,19 @@ func TestAskOmitsEntityContextForUnrelatedQuestion(t *testing.T) {
 	}
 }
 
+func TestAskExcludesStaleEntityContext(t *testing.T) {
+	st := openTestStore(t)
+	_ = seedEntityContextForAsk(t, st)
+	fake := &fakeProvider{response: `{"answer":"The bell matters to Mara.","evidence":[]}`}
+	_, err := query.Ask(context.Background(), st, fake, "fake-model", "What does Mara know about the bell?", query.Options{ExcludeEntityContext: true})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if prompt := fake.requests[0].Messages[1].Content; strings.Contains(prompt, "## Entity context") || strings.Contains(prompt, "[entity-mara]") {
+		t.Fatalf("stale entity context reached discussion model:\n%s", prompt)
+	}
+}
+
 func seedEntityContextForAsk(t *testing.T, st *store.Store) string {
 	t.Helper()
 	if err := st.InsertChapterForTest("ch-0001", 1, "The Road"); err != nil {

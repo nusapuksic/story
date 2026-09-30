@@ -27,7 +27,7 @@ func newInspectCharacterIdentitiesCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		records, snapshot, err := compiler.ReadLatestCharacterIdentities(p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
+		records, snapshot, err := compiler.ReadEffectiveCharacterIdentities(p)
 		if err != nil {
 			return err
 		}
@@ -62,7 +62,7 @@ func newInspectNameVariantsCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		records, snapshot, err := compiler.ReadLatestCharacterIdentities(p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
+		records, snapshot, err := compiler.ReadEffectiveCharacterIdentities(p)
 		if err != nil {
 			return err
 		}

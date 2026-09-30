@@ -165,6 +165,7 @@ func compileEntities(
 		if err != nil {
 			return 0, err
 		}
+		refs = filterNarratorPOVRefs(refs)
 		items = append(items, OrderedWorkItem[entityWorkInput]{
 			Sequence: len(items),
 			TaskID:   ch.ID,
@@ -521,12 +522,49 @@ func decideEntitiesForChapter(ctx context.Context, p *project.Project, ch store.
 
 func entityTypeForRef(ref store.ReverseIndexRef) string {
 	switch strings.ToLower(strings.TrimSpace(ref.TermType)) {
-	case store.ReverseTermParticipant, store.ReverseTermPOV:
+	case store.ReverseTermParticipant:
+		return "character"
+	case store.ReverseTermPOV:
+		if isNarratorPOVLabel(ref.RawValue) {
+			return "unknown"
+		}
 		return "character"
 	case store.ReverseTermLocation:
 		return "location"
 	default:
 		return "unknown"
+	}
+}
+
+// POV is freeform editorial metadata. Generic viewpoint labels only become
+// entity candidates when the same surface also appears in a non-POV signal.
+func filterNarratorPOVRefs(refs []store.ReverseIndexRef) []store.ReverseIndexRef {
+	entitySurfaces := map[string]bool{}
+	for _, ref := range refs {
+		if strings.EqualFold(strings.TrimSpace(ref.TermType), store.ReverseTermPOV) {
+			continue
+		}
+		entitySurfaces[normalizeEntitySurface(ref.RawValue)] = true
+	}
+	out := make([]store.ReverseIndexRef, 0, len(refs))
+	for _, ref := range refs {
+		if strings.EqualFold(strings.TrimSpace(ref.TermType), store.ReverseTermPOV) && isNarratorPOVLabel(ref.RawValue) && !entitySurfaces[normalizeEntitySurface(ref.RawValue)] {
+			continue
+		}
+		out = append(out, ref)
+	}
+	return out
+}
+
+func isNarratorPOVLabel(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = strings.NewReplacer("-", " ", "_", " ", ".", " ", "/", " ").Replace(value)
+	value = strings.Join(strings.Fields(value), " ")
+	switch value {
+	case "unspecified", "unspecified narrator", "unspecified world narrator", "unknown", "none", "world narrator", "narrator", "omniscient", "omniscient narrator", "first person", "first person narrator", "second person", "second person narrator", "third person", "third person limited", "third person omniscient", "third person narrator", "external narrator", "objective narrator":
+		return true
+	default:
+		return false
 	}
 }
 func entityRefSceneIDs(refs []store.ReverseIndexRef) []string {

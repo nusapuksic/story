@@ -15,6 +15,7 @@ import (
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
 	"github.com/nusapuksic/story/internal/provider"
+	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
 )
 
@@ -93,9 +94,23 @@ func compileSummaries(
 	run *Run,
 ) (int, error) {
 	summariesPath := p.Path(filepath.Join(project.ModelDir, "summaries.jsonl"))
-	idx, err := readSummaryIndex(summariesPath)
+	idx, err := readSummaryIndex(p, summariesPath)
 	if err != nil {
 		return 0, err
+	}
+	// The store projection carries dependency freshness from reviewed cards,
+	// identities, and chapter summaries. Do not reuse an older derived summary.
+	for chapterID := range idx.Chapters {
+		row, err := st.InspectSummary(chapterID)
+		if err == nil && row.Status == "stale" {
+			delete(idx.Chapters, chapterID)
+		}
+	}
+	if idx.Book != nil {
+		row, err := st.InspectSummary("book")
+		if err == nil && row.Status == "stale" {
+			idx.Book = nil
+		}
 	}
 	var principals []principalCharacter
 	var characterRolesHash string
@@ -612,8 +627,9 @@ func characterFinalStatesFromRaw(raw []rawCharacterFinalState) []CharacterFinalS
 	return out
 }
 
-func readSummaryIndex(path string) (summaryIndex, error) {
+func readSummaryIndex(p *project.Project, path string) (summaryIndex, error) {
 	idx := summaryIndex{Chapters: make(map[string]SummaryRecord)}
+	rawByTarget := map[string]json.RawMessage{}
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return idx, nil
@@ -638,13 +654,66 @@ func readSummaryIndex(path string) (summaryIndex, error) {
 		case "chapter_summary":
 			if rec.ChapterID != "" {
 				idx.Chapters[rec.ChapterID] = rec
+				rawByTarget["chapter_summary:"+rec.ChapterID] = json.RawMessage(line)
 			}
 		case "book_summary":
 			rec := rec
 			idx.Book = &rec
+			rawByTarget["book_summary"] = json.RawMessage(line)
 		}
 	}
-	return idx, sc.Err()
+	if err := sc.Err(); err != nil {
+		return idx, err
+	}
+	events, err := reviewlog.Load(p.Path(filepath.Join(project.ReviewsDir, "decisions.jsonl")))
+	if err != nil {
+		return idx, err
+	}
+	for target, raw := range rawByTarget {
+		hash, err := reviewlog.Hash(raw)
+		if err != nil {
+			return idx, err
+		}
+		state, err := reviewlog.Resolve(events, target, hash)
+		if err != nil {
+			return idx, err
+		}
+		if state.LastEvent == nil {
+			continue
+		}
+		if state.Stale || state.Status == "rejected" || state.Status == "superseded" {
+			if target == "book_summary" {
+				idx.Book = nil
+			} else {
+				delete(idx.Chapters, strings.TrimPrefix(target, "chapter_summary:"))
+			}
+			continue
+		}
+		// Draft text is reviewable but not accepted as source for synthesis.
+		if state.Status == "draft" {
+			continue
+		}
+		if len(state.Replacement) > 0 {
+			var rec SummaryRecord
+			if err := json.Unmarshal(state.Replacement, &rec); err != nil {
+				return idx, fmt.Errorf("reviewed summary %s: %w", target, err)
+			}
+			rec.Status = state.Status
+			if target == "book_summary" {
+				idx.Book = &rec
+			} else {
+				idx.Chapters[rec.ChapterID] = rec
+			}
+		} else if state.Status == "accepted" {
+			if target == "book_summary" && idx.Book != nil {
+				idx.Book.Status = "accepted"
+			} else if rec, ok := idx.Chapters[strings.TrimPrefix(target, "chapter_summary:")]; ok {
+				rec.Status = "accepted"
+				idx.Chapters[rec.ChapterID] = rec
+			}
+		}
+	}
+	return idx, nil
 }
 
 func summaryRecordIsCurrent(rec SummaryRecord, promptVersion string) bool {
@@ -944,7 +1013,7 @@ func validateBookSummaryCoverage(rec *SummaryRecord, chapterIDs []string, princi
 }
 
 func principalCharactersForBookSummary(p *project.Project, st *store.Store, model, promptVersion string) ([]principalCharacter, string, error) {
-	identities, identitySnapshot, err := ReadLatestCharacterIdentities(p.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
+	identities, identitySnapshot, err := ReadEffectiveCharacterIdentities(p)
 	if err != nil {
 		return nil, "", err
 	}

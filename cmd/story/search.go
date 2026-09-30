@@ -50,6 +50,13 @@ func runSearch(query, chapterID string, limit int) error {
 	if err != nil {
 		return err
 	}
+	staleEntities, err := entityContextNeedsRefresh(p, chapterID)
+	if err != nil {
+		return err
+	}
+	if staleEntities {
+		result.Entities = nil
+	}
 
 	total := len(result.Summaries) + len(result.Entities) + len(result.SceneCards) + len(result.Paragraphs)
 	if total == 0 {

@@ -16,6 +16,7 @@ import (
 	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/provider"
+	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
 )
 
@@ -144,6 +145,11 @@ func Compile(ctx context.Context, p *project.Project, st *store.Store, opts Opti
 		return Result{}, err
 	}
 	opts.VerificationMode = verificationMode
+	releaseMutation, err := reviewlog.LockProject(p.Dir)
+	if err != nil {
+		return Result{}, fmt.Errorf("compile project lock: %w", err)
+	}
+	defer releaseMutation()
 
 	run, err := newRun(p, "compile", opts.Layer, opts.ChapterID)
 	if err != nil {
@@ -158,7 +164,7 @@ func Compile(ctx context.Context, p *project.Project, st *store.Store, opts Opti
 	if err := run.complete(); err != nil {
 		return Result{RunID: run.id()}, err
 	}
-	_ = run.saveSummary(scenesBuilt, cardsBuilt, len(sceneCardRecoveryEvents), sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, verificationsBuilt, summariesBuilt)
+	_ = run.saveSummary(scenesBuilt, cardsBuilt, len(sceneCardRecoveryEvents), sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, verificationsBuilt, summariesBuilt, opts.Force)
 	return Result{
 		RunID:                    run.id(),
 		ScenesBuilt:              scenesBuilt,
@@ -301,6 +307,12 @@ func runLayers(
 		reportProgress(opts, ProgressEvent{Layer: LayerVerification, Stage: "layer-complete", Current: n, Message: fmt.Sprintf("Verification: completed (%d built)", n)})
 	}
 
+	// Reapply author decisions to cards committed during this run before entity
+	// consolidation reads the card signals. This is idempotent for already
+	// projected rows; a changed generated base becomes stale.
+	if err := st.ApplyReviews(p); err != nil {
+		return scenesBuilt, cardsBuilt, sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, verificationsBuilt, summariesBuilt, err
+	}
 	if err := rebuildReverseIndexForCompile(st, opts); err != nil {
 		return scenesBuilt, cardsBuilt, sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, verificationsBuilt, summariesBuilt, err
 	}
@@ -369,6 +381,11 @@ func runLayers(
 		}
 		summariesBuilt = n
 		reportProgress(opts, ProgressEvent{Layer: LayerSummaries, Stage: "layer-complete", Current: n, Message: fmt.Sprintf("Summaries: completed (%d built)", n)})
+	}
+	// Summary commits write generated rows directly. Restore matching author
+	// decisions and stale state before the caller reads the live index.
+	if err := st.ApplyReviews(p); err != nil {
+		return scenesBuilt, cardsBuilt, sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, verificationsBuilt, summariesBuilt, err
 	}
 
 	return scenesBuilt, cardsBuilt, sceneCardRecoveryEvents, entitiesBuilt, characterIdentitiesBuilt, principalsBuilt, verificationsBuilt, summariesBuilt, nil

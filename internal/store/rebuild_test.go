@@ -309,6 +309,32 @@ func TestRebuildRestoresEntitiesAndOccurrencesFromSnapshot(t *testing.T) {
 	}
 }
 
+func TestRebuildIgnoresSupersededEntityWithMissingHistoricalScene(t *testing.T) {
+	p, p1, _, p3 := newProjectWithChapter(t)
+	activeScene := writeEntitySceneJSONL(t, p, p1, p3)
+	writeEntitiesJSONL(t, p, []any{
+		entityJSONLTestRecord("entity-old", "Mara", "ch-0001", "sc-superseded"),
+		map[string]any{"record_type": "entity_snapshot", "chapter_id": "ch-0001", "entity_count": 1, "occurrence_count": 1, "committed_at": "2024-01-01T00:00:00Z"},
+		entityJSONLTestRecord("entity-current", "Mara", "ch-0001", activeScene),
+		map[string]any{"record_type": "entity_snapshot", "chapter_id": "ch-0001", "entity_count": 1, "occurrence_count": 1, "committed_at": "2024-01-02T00:00:00Z"},
+	})
+	writeOccurrencesJSONL(t, p, []any{
+		occurrenceJSONLTestRecord("entity-old", "ch-0001", "sc-superseded", "Mara"),
+		occurrenceJSONLTestRecord("entity-current", "ch-0001", activeScene, "Mara"),
+	})
+	if err := store.Rebuild(p); err != nil {
+		t.Fatalf("Rebuild with historical entity: %v", err)
+	}
+	st := openProjectStore(t, p)
+	entities, occurrences, err := st.EntityCounts()
+	if err != nil || entities != 1 || occurrences != 1 {
+		t.Fatalf("counts = %d entities, %d occurrences, %v", entities, occurrences, err)
+	}
+	if _, err := st.InspectEntity("entity-current"); err != nil {
+		t.Fatalf("current entity missing: %v", err)
+	}
+}
+
 func TestRebuildIgnoresMentionEraEntitiesJSONL(t *testing.T) {
 	p, p1, _, p3 := newProjectWithChapter(t)
 	writeEntitySceneJSONL(t, p, p1, p3)

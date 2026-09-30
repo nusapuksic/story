@@ -120,8 +120,9 @@ func (s *Store) SummaryRowsForChapter(chapterID string) ([]SummaryRow, error) {
 		 FROM summaries s
 		 LEFT JOIN chapters c ON c.id = s.chapter_id`
 	var args []any
+	query += ` WHERE lower(s.status) NOT IN ('draft', 'rejected', 'stale', 'superseded')`
 	if chapterID != "" {
-		query += ` WHERE s.record_type = 'chapter_summary' AND s.chapter_id = ?`
+		query += ` AND s.record_type = 'chapter_summary' AND s.chapter_id = ?`
 		args = append(args, chapterID)
 	}
 	query += ` ORDER BY CASE s.record_type WHEN 'book_summary' THEN 0 ELSE 1 END,
@@ -159,7 +160,7 @@ func (s *Store) SearchSummaries(query, chapterID string, limit int) ([]SummaryRo
 		return nil, nil
 	}
 	join := `JOIN summaries s ON s.record_id = f.record_id`
-	where := `summaries_fts MATCH ?`
+	where := `summaries_fts MATCH ? AND lower(s.status) NOT IN ('draft', 'rejected', 'stale', 'superseded')`
 	args := []any{q}
 	if strings.TrimSpace(chapterID) != "" {
 		where += ` AND s.chapter_id = ?`

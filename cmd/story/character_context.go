@@ -1,18 +1,29 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nusapuksic/story/internal/compiler"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/query"
+	"github.com/nusapuksic/story/internal/review"
+	"github.com/nusapuksic/story/internal/store"
 )
 
 func characterRoleContextForAsk(p *project.Project) ([]query.CharacterRoleContext, error) {
-	records, _, err := compiler.ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
+	records, snapshot, err := compiler.ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
 	if err != nil {
 		return nil, err
+	}
+	identities, err := review.Open(p).Show("character_identities")
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && reviewedIdentitiesMakeRolesStale(identities, snapshot) {
+		return nil, nil
 	}
 	out := make([]query.CharacterRoleContext, 0, len(records))
 	for _, rec := range records {
@@ -33,6 +44,32 @@ func characterRoleContextForAsk(p *project.Project) ([]query.CharacterRoleContex
 		})
 	}
 	return out, nil
+}
+
+func reviewedIdentitiesMakeRolesStale(item review.Item, snapshot *compiler.CharacterRolesSnapshotRecord) bool {
+	if item.Stale || item.Status == "draft" || item.Status == "rejected" || item.Status == "superseded" {
+		return true
+	}
+	if item.Status != "accepted" || string(item.Base) == string(item.Effective) {
+		return false
+	}
+	if snapshot == nil {
+		return true
+	}
+	committed, err := time.Parse(time.RFC3339Nano, snapshot.CommittedAt)
+	if err != nil {
+		return true
+	}
+	for _, event := range item.History {
+		if event.Action != "draft" || event.BaseHash != item.BaseHash {
+			continue
+		}
+		changedAt, err := time.Parse(time.RFC3339Nano, event.Timestamp)
+		if err != nil || !committed.After(changedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 func characterRoleEvidenceForAsk(values []compiler.CharacterRoleEvidence) []query.CharacterRoleEvidence {

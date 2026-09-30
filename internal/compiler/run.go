@@ -491,7 +491,7 @@ func (r *Run) saveLocked() error {
 }
 
 // SaveSummary writes a summary.json to the run directory.
-func (r *Run) saveSummary(scenes, cards, sceneCardRecoveries int, sceneCardRecoveryEvents []SceneCardRecoveryEvent, entities, characterIdentities, principals, verifications, summaries int) error {
+func (r *Run) saveSummary(scenes, cards, sceneCardRecoveries int, sceneCardRecoveryEvents []SceneCardRecoveryEvent, entities, characterIdentities, principals, verifications, summaries int, force bool) error {
 	record := r.recordSnapshot()
 	metrics := r.metricsSnapshot()
 	data, err := json.MarshalIndent(map[string]any{
@@ -499,6 +499,9 @@ func (r *Run) saveSummary(scenes, cards, sceneCardRecoveries int, sceneCardRecov
 		"started_at":                        record.StartedAt,
 		"finished_at":                       record.FinishedAt,
 		"status":                            record.Status,
+		"layer":                             record.Layer,
+		"chapter_id":                        record.ChapterID,
+		"force":                             force,
 		"wall_clock_duration_ms":            runRecordDurationMS(record),
 		"scenes_built":                      scenes,
 		"cards_built":                       cards,

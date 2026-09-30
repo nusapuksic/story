@@ -107,6 +107,7 @@ func newRootCmd() *cobra.Command {
 		newStandaloneLLMCmd(),
 		newConfigCmd(),
 		newCompileCmd(),
+		newReviewCmd(),
 		newSearchCmd(),
 		newAskCmd(),
 	)

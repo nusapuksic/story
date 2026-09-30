@@ -725,7 +725,10 @@ func readCommittedEntityJSONL(
 				return fmt.Errorf("index entities jsonl: %s:%d: entity missing id", path, lineNo)
 			}
 			allEntityIDs[rec.ID] = true
-			chapterID, current, err := entityRecordChapter(path, lineNo, rec, chapterIDs, sceneChapterByID)
+			// Defer scene-evidence validation until the latest committed snapshot
+			// is selected. Historical batches may cite scenes superseded by a
+			// later chapter snapshot and must not block an index rebuild.
+			chapterID, current, err := entityRecordChapterForStaging(path, lineNo, rec, chapterIDs, sceneChapterByID)
 			if err != nil {
 				return err
 			}
@@ -796,6 +799,13 @@ func readCommittedEntityJSONL(
 	entityChapterByID := make(map[string]string)
 	for chapterID, entities := range committedByChapter {
 		for id, cand := range entities {
+			validatedChapter, current, err := entityRecordChapter(path, cand.line, cand.record, chapterIDs, sceneChapterByID)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			if !current || validatedChapter != chapterID {
+				return nil, nil, nil, nil, fmt.Errorf("index entities jsonl: %s:%d: committed entity %s has no current scene evidence in chapter %s", path, cand.line, id, chapterID)
+			}
 			if _, exists := committedEntities[id]; exists {
 				return nil, nil, nil, nil, fmt.Errorf("index entities jsonl: duplicate committed entity id %q", id)
 			}
@@ -804,6 +814,18 @@ func readCommittedEntityJSONL(
 		}
 	}
 	return committedEntities, entityChapterByID, allEntityIDs, snapshots, nil
+}
+
+func entityRecordChapterForStaging(path string, lineNo int, rec entityJSONLRecord, chapterIDs map[string]bool, sceneChapterByID map[string]string) (string, bool, error) {
+	if chapterID := strings.TrimSpace(rec.ChapterID); chapterID != "" {
+		if !chapterIDs[chapterID] {
+			return "", false, fmt.Errorf("index entities jsonl: %s:%d: entity %s references missing chapter %q", path, lineNo, rec.ID, chapterID)
+		}
+		return chapterID, true, nil
+	}
+	// Older records without chapter_id can only be staged if their scenes
+	// still identify a chapter. Stale records are ignored, as before.
+	return entityRecordChapter(path, lineNo, rec, chapterIDs, sceneChapterByID)
 }
 
 func entityRecordChapter(path string, lineNo int, rec entityJSONLRecord, chapterIDs map[string]bool, sceneChapterByID map[string]string) (string, bool, error) {

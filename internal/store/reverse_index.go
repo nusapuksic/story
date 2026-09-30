@@ -117,6 +117,7 @@ func (s *Store) reverseIndexSourceCards() ([]reverseIndexSourceCard, error) {
 		 FROM scene_cards sc
 		 JOIN scenes sn ON sn.id = sc.scene_id
 		 JOIN chapters c ON c.id = sn.chapter_id
+		 WHERE lower(sc.status) IN ('generated', 'verified', 'accepted')
 		 ORDER BY c.ordinal, sn.ordinal`,
 	)
 	if err != nil {

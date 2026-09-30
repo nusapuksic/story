@@ -112,6 +112,17 @@ func TestParseSceneCardResponseUnknownParagraphID(t *testing.T) {
 	}
 }
 
+func TestParseSceneCardResponseIgnoresLegacyEvidenceWhenClaimsExist(t *testing.T) {
+	raw := `{"title":"Mara returns","summary":"Mara enters the village.","evidence":["p-OLD"],"claims":[{"statement":"Mara enters the village.","evidence":["p-001"]}]}`
+	card, err := compiler.ParseSceneCardResponseForTest(raw, "sc-001", map[string]bool{"p-001": true}, "run-001", "model")
+	if err != nil {
+		t.Fatalf("valid claim citations should supersede top-level evidence: %v", err)
+	}
+	if len(card.Evidence) != 1 || card.Evidence[0] != "p-001" {
+		t.Fatalf("card evidence = %v, want claim citation only", card.Evidence)
+	}
+}
+
 func TestParseSceneCardResponseMissingTitle(t *testing.T) {
 	raw := `{"summary": "Mara receives a letter and hides it.", "evidence": []}`
 	pidSet := map[string]bool{}
