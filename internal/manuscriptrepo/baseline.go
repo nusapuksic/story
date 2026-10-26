@@ -88,7 +88,18 @@ func (r *Repository) StoreBaseline(chapters []*manuscript.Chapter) error {
 // CurrentChapters reconstructs the currently synchronized manuscript for a
 // disposable projection. It returns no chapters before the first baseline.
 func (r *Repository) CurrentChapters() ([]*manuscript.Chapter, error) {
-	rows, err := r.db.Query(`SELECT cr.chapter_id, cr.ordinal, cr.title, cr.file, cr.source_key, cr.source_revision_id FROM chapter_revisions cr JOIN (SELECT chapter_id, MAX(created_at) AS latest FROM chapter_revisions GROUP BY chapter_id) current ON current.chapter_id = cr.chapter_id AND current.latest = cr.created_at ORDER BY cr.ordinal`)
+	// Once explicit synchronization has run, the committed sync journal is the
+	// authoritative current-snapshot pointer. Older import baselines predate
+	// that journal and retain the legacy query as a compatibility fallback.
+	var runID string
+	err := r.db.QueryRow(`SELECT id FROM sync_runs WHERE status = 'committed' ORDER BY committed_at DESC, id DESC LIMIT 1`).Scan(&runID)
+	if err == nil {
+		return r.chaptersForSyncRun(runID)
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return nil, fmt.Errorf("read current durable sync run: %w", err)
+	}
+	rows, err := r.db.Query(`SELECT cr.chapter_id, cr.ordinal, cr.title, cr.file, cr.source_key, cr.source_revision_id FROM chapter_revisions cr JOIN (SELECT chapter_id, MAX(created_at) AS latest FROM chapter_revisions GROUP BY chapter_id) current ON current.chapter_id = cr.chapter_id AND current.latest = cr.created_at WHERE EXISTS (SELECT 1 FROM chapters c WHERE c.id = cr.chapter_id AND c.retired_at IS NULL) ORDER BY cr.ordinal`)
 	if err != nil {
 		return nil, fmt.Errorf("read current durable chapters: %w", err)
 	}
@@ -126,6 +137,43 @@ func (r *Repository) CurrentChapters() ([]*manuscript.Chapter, error) {
 		chapters = append(chapters, &entry.chapter)
 	}
 	sort.Slice(chapters, func(i, j int) bool { return chapters[i].Order < chapters[j].Order })
+	return chapters, nil
+}
+
+func (r *Repository) chaptersForSyncRun(runID string) ([]*manuscript.Chapter, error) {
+	rows, err := r.db.Query(`SELECT cr.chapter_id, cr.ordinal, cr.title, cr.file, cr.source_key, scr.source_revision_id
+		FROM sync_run_chapters scr
+		JOIN chapter_revisions cr ON cr.chapter_id = scr.chapter_id AND cr.source_revision_id = scr.source_revision_id
+		WHERE scr.sync_run_id = ? ORDER BY cr.ordinal`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("read current durable sync chapters: %w", err)
+	}
+	defer rows.Close()
+	type currentChapter struct {
+		chapter  manuscript.Chapter
+		sourceID string
+	}
+	current := []currentChapter{}
+	for rows.Next() {
+		var ch manuscript.Chapter
+		var sourceID string
+		if err := rows.Scan(&ch.ID, &ch.Order, &ch.Title, &ch.File, &ch.SourceKey, &sourceID); err != nil {
+			return nil, err
+		}
+		current = append(current, currentChapter{chapter: ch, sourceID: sourceID})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	chapters := make([]*manuscript.Chapter, 0, len(current))
+	for _, entry := range current {
+		blocks, err := r.currentBlocks(entry.sourceID, entry.chapter.ID)
+		if err != nil {
+			return nil, err
+		}
+		entry.chapter.Blocks = blocks
+		chapters = append(chapters, &entry.chapter)
+	}
 	return chapters, nil
 }
 

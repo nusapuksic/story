@@ -24,7 +24,7 @@ import (
 const (
 	// CurrentSchemaVersion is the newest durable manuscript schema understood
 	// by this build.
-	CurrentSchemaVersion = 3
+	CurrentSchemaVersion = 4
 	defaultStorageFormat = "story-durable-v1"
 )
 
@@ -728,4 +728,24 @@ CREATE TABLE task_submissions (
 }, {
 	version: 3,
 	up:      `ALTER TABLE block_occurrences ADD COLUMN text TEXT NOT NULL DEFAULT '';`,
+}, {
+	version: 4,
+	up: `
+CREATE TABLE sync_runs (
+    id                      TEXT PRIMARY KEY,
+    input_signature         TEXT NOT NULL UNIQUE,
+    matching_policy_version TEXT NOT NULL,
+    status                  TEXT NOT NULL CHECK (status IN ('prepared', 'committed')),
+    summary_json            TEXT NOT NULL,
+    created_at              TEXT NOT NULL,
+    committed_at            TEXT
+);
+CREATE TABLE sync_run_chapters (
+    sync_run_id        TEXT NOT NULL REFERENCES sync_runs(id),
+    chapter_id         TEXT NOT NULL REFERENCES chapters(id),
+    source_revision_id TEXT NOT NULL REFERENCES source_revisions(id),
+    PRIMARY KEY (sync_run_id, chapter_id)
+);
+CREATE INDEX sync_runs_current ON sync_runs(status, committed_at);
+`,
 }}

@@ -100,6 +100,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(
 		newInitCmd(),
 		newImportCmd(),
+		newSyncCmd(),
 		newIndexCmd(),
 		newInspectCmd(),
 		newStatusCmd(),
