@@ -142,21 +142,18 @@ Preserve coverage across the supplied evidence range and avoid resolving uncerta
 Use only paragraph IDs that appear in the supplied input as support IDs.`,
 	},
 	AnswerQuestion: {
-		version: "answer-question-v2",
+		version: "answer-question-v3",
 		body: `You are a literary analyst answering questions about a fiction manuscript.
 Answer strictly from the provided context. Do not use general narrative expectations.
 Return ONLY a JSON object with this exact schema:
-{"answer":"...","evidence":["p-...","p-..."],"records_used":["book_summary","sc-...","character_role:char-..."],"uncertainties":["..."]}
+{"answer":"...","uncertainties":["..."]}
 
 Rules:
-- "answer": your prose answer grounded in the provided context.
+- "answer": directly answer the question in concise prose grounded in the provided context. Do not restate the evidence or list source IDs.
 - Use summary, character role, entity, scene, and condensed evidence context when provided for broad summaries, character questions, themes, motifs, arcs, or whole-book orientation.
-- "evidence": list only paragraph IDs from the provided Evidence paragraphs that directly support concrete claims. Omit IDs that do not support the answer.
-- "records_used": list any provided higher-level record IDs you relied on, such as book_summary, chapter_summary:ch-..., character_role:char-..., entity IDs, scene IDs, or digest IDs.
-- "uncertainties": list genuine gaps or unresolved questions from the manuscript. Omit if none.
-- Cite no paragraph or record IDs that were not provided to you.
-- For broad structural answers where paragraph citations would be misleading, leave "evidence" empty and use "records_used" for provenance.
-- If the provided context is insufficient, say so in "answer" and leave "evidence" and "records_used" empty.`,
+- "uncertainties": list genuine gaps or unresolved questions from the manuscript. Use an empty array if none.
+- If the provided context is insufficient, say so in "answer" and describe the gap in "uncertainties".
+- Do not include evidence, records_used, citations, or other fields in the output.`,
 	},
 }
 

@@ -56,3 +56,22 @@ func TestEffectiveSceneCardWorkersTreatsZeroAsDefault(t *testing.T) {
 		t.Fatalf("workers = %d, want 1 for legacy zero value", workers)
 	}
 }
+
+func TestAskBudgetDefaultsAndValidation(t *testing.T) {
+	legacy := AskConfig{}
+	if legacy.EffectiveContextWindowTokens() != 4096 || legacy.EffectiveOutputReserveTokens() != 768 {
+		t.Fatalf("legacy ask budget = %d/%d", legacy.EffectiveContextWindowTokens(), legacy.EffectiveOutputReserveTokens())
+	}
+	if err := legacy.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []AskConfig{
+		{ContextWindowTokens: -1},
+		{OutputReserveTokens: -1},
+		{ContextWindowTokens: 1024, OutputReserveTokens: 600},
+	} {
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("accepted invalid ask config: %+v", cfg)
+		}
+	}
+}

@@ -43,29 +43,42 @@ func condenseParagraphEvidence(
 	}
 	systemPrompt := strings.TrimSpace(loadedPrompt.Content)
 	digests := make([]EvidenceDigest, 0, (len(paragraphs)+chunkSize-1)/chunkSize)
-	for start := 0; start < len(paragraphs); start += chunkSize {
-		end := start + chunkSize
-		if end > len(paragraphs) {
-			end = len(paragraphs)
+	reserve := askReserve(opts)
+	if reserve > 900 {
+		reserve = 900
+	}
+	window := askWindow(opts)
+	var condenseChunk func([]store.ParagraphRow, bool) error
+	condenseChunk = func(chunk []store.ParagraphRow, retried bool) error {
+		userPrompt := buildCondenseEvidencePrompt(question, opts.Mode, chunk)
+		messages := []provider.Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: userPrompt}}
+		if !promptFits(messages, window, reserve) {
+			return ErrInsufficientContext
 		}
-		chunk := paragraphs[start:end]
 		req := provider.GenerationRequest{
-			Model: model,
-			Messages: []provider.Message{
-				{Role: "system", Content: systemPrompt},
-				{Role: "user", Content: buildCondenseEvidencePrompt(question, opts.Mode, chunk)},
-			},
+			Model:       model,
+			Messages:    messages,
 			Temperature: 0.1,
-			MaxTokens:   900,
+			MaxTokens:   reserve,
 			JSONMode:    true,
 		}
 		resp, err := prov.Generate(ctx, req)
 		if err != nil {
-			return nil, fmt.Errorf("digest %d model call: %w", len(digests)+1, err)
+			return fmt.Errorf("digest %d model call: %w", len(digests)+1, err)
+		}
+		if strings.EqualFold(strings.TrimSpace(resp.FinishReason), "length") {
+			if retried || len(chunk) < 2 {
+				return fmt.Errorf("digest %d response truncated (finish_reason=length)", len(digests)+1)
+			}
+			mid := len(chunk) / 2
+			if err := condenseChunk(chunk[:mid], true); err != nil {
+				return err
+			}
+			return condenseChunk(chunk[mid:], true)
 		}
 		raw, err := parseEvidenceDigestResponse(resp.Content)
 		if err != nil {
-			return nil, fmt.Errorf("digest %d response: %w", len(digests)+1, err)
+			return fmt.Errorf("digest %d response: %w", len(digests)+1, err)
 		}
 		support := validateDigestSupport(raw.Support, chunk)
 		digest := EvidenceDigest{
@@ -77,9 +90,27 @@ func condenseParagraphEvidence(
 			Uncertainties: compactStrings(raw.Uncertainties),
 		}
 		if digest.Summary == "" {
-			return nil, errors.New("model returned empty digest summary")
+			return errors.New("model returned empty digest summary")
 		}
 		digests = append(digests, digest)
+		return nil
+	}
+	for start := 0; start < len(paragraphs); {
+		end := start + chunkSize
+		if end > len(paragraphs) {
+			end = len(paragraphs)
+		}
+		for end > start+1 {
+			messages := []provider.Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: buildCondenseEvidencePrompt(question, opts.Mode, paragraphs[start:end])}}
+			if promptFits(messages, window, reserve) {
+				break
+			}
+			end--
+		}
+		if err := condenseChunk(paragraphs[start:end], false); err != nil {
+			return nil, err
+		}
+		start = end
 	}
 	return digests, nil
 }

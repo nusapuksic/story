@@ -40,7 +40,6 @@ type evidencePacket struct {
 	Digests        []EvidenceDigest
 	SceneCards     []store.SceneCardRow
 	Paragraphs     []store.ParagraphRow
-	RecordsUsed    []string
 }
 
 func classifyQueryIntent(question, mode, chapterID string) queryIntent {
@@ -126,7 +125,6 @@ func buildEvidencePacket(
 		SceneCards:     cards,
 		Paragraphs:     paragraphs,
 	}
-	packet.RecordsUsed = packet.defaultRecordsUsed()
 	return packet, nil
 }
 
@@ -427,87 +425,6 @@ func wantsCharacterRoleContext(intent queryIntent, mode string) bool {
 	}
 }
 
-func (p evidencePacket) validRecordIDs() map[string]bool {
-	valid := make(map[string]bool)
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id != "" {
-			valid[id] = true
-		}
-	}
-	for _, id := range p.RecordsUsed {
-		add(id)
-	}
-	for _, summary := range p.Summaries {
-		add(summaryRecordID(summary))
-		for _, source := range summary.SourceRecords {
-			add(source)
-		}
-	}
-	for _, role := range p.CharacterRoles {
-		add(characterRoleRecordID(role))
-		for _, entityID := range role.SourceEntityIDs {
-			add(entityID)
-		}
-	}
-	for _, entity := range p.EntityContext {
-		add(entity.Entity.ID)
-	}
-	for _, digest := range p.Digests {
-		add(digest.ID)
-		for _, source := range digest.SourceRecords {
-			add(source)
-		}
-	}
-	for _, card := range p.SceneCards {
-		add(card.SceneID)
-	}
-	return valid
-}
-
-func (p evidencePacket) defaultRecordsUsed() []string {
-	var out []string
-	seen := make(map[string]bool)
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	for _, summary := range p.Summaries {
-		add(summaryRecordID(summary))
-	}
-	for _, role := range p.CharacterRoles {
-		add(characterRoleRecordID(role))
-	}
-	for _, entity := range p.EntityContext {
-		add(entity.Entity.ID)
-	}
-	for _, digest := range p.Digests {
-		add(digest.ID)
-	}
-	for _, card := range p.SceneCards {
-		add(card.SceneID)
-	}
-	return out
-}
-
-func validateRecordIDs(ids []string, valid map[string]bool) []string {
-	out := make([]string, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] || !valid[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
-}
-
 func summaryRecordID(summary SummaryContext) string {
 	switch strings.TrimSpace(summary.RecordType) {
 	case "book_summary":
@@ -530,10 +447,6 @@ func characterRoleRecordID(role CharacterRoleContext) string {
 		return ""
 	}
 	return "character_role:" + strings.TrimSpace(role.CharacterID)
-}
-
-func defaultRecordsUsedForIntent(intent queryIntent) bool {
-	return intentUsesBroadCoverage(intent) || intent == intentCharacterInventory || intent == intentCharacterArc
 }
 
 func intentUsesBroadCoverage(intent queryIntent) bool {

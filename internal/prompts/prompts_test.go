@@ -29,6 +29,27 @@ func TestSyncDefaultsUpdatesOlderPrompt(t *testing.T) {
 	}
 }
 
+func TestSyncDefaultsUpdatesOlderAnswerPrompt(t *testing.T) {
+	dir := t.TempDir()
+	writePromptForTest(t, dir, AnswerQuestion, "<!-- prompt_version: answer-question-v2 -->\n\nold answer prompt\n")
+
+	report, err := SyncDefaults(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := readPromptForTest(t, dir, AnswerQuestion)
+	if version := VersionFromText(got); version != "answer-question-v3" {
+		t.Fatalf("answer version = %q, want answer-question-v3\n%s", version, got)
+	}
+	if strings.Contains(got, "old answer prompt") {
+		t.Fatalf("old answer prompt was preserved after version update:\n%s", got)
+	}
+	if action := syncActionFor(report, AnswerQuestion); action != SyncActionUpdated {
+		t.Fatalf("answer prompt sync action = %q, want %q", action, SyncActionUpdated)
+	}
+}
+
 func TestSyncDefaultsKeepsSameOrNewerLocalPrompts(t *testing.T) {
 	dir := t.TempDir()
 	writePromptForTest(t, dir, BookSummary, "<!-- prompt_version: book-summary-v2 -->\n\nlocal same-version customization\n")
@@ -78,8 +99,8 @@ func TestSyncDefaultsRestoresMissingBlankAndUnversionedPrompts(t *testing.T) {
 		t.Fatalf("blank prompt action = %q, want %q", action, SyncActionRestored)
 	}
 	answer := readPromptForTest(t, dir, AnswerQuestion)
-	if version := VersionFromText(answer); version != "answer-question-v2" {
-		t.Fatalf("unversioned prompt updated version = %q, want answer-question-v2", version)
+	if version := VersionFromText(answer); version != "answer-question-v3" {
+		t.Fatalf("unversioned prompt updated version = %q, want answer-question-v3", version)
 	}
 	if strings.Contains(answer, "custom prompt without version marker") {
 		t.Fatalf("unversioned prompt content was preserved:\n%s", answer)

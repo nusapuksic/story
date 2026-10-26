@@ -29,7 +29,7 @@ func buildUserPrompt(question, mode string, packet evidencePacket) string {
 
 	if hasVisibleSummaryContext(packet.Summaries) {
 		sb.WriteString("## Summary context\n\n")
-		sb.WriteString("Use these generated summaries for high-level orientation. They are valid higher-level records for records_used; cite paragraph IDs only from the evidence paragraphs below.\n\n")
+		sb.WriteString("Use these generated summaries for high-level orientation.\n\n")
 		for _, s := range packet.Summaries {
 			if !isVisibleSummaryContext(s) {
 				continue
@@ -40,7 +40,7 @@ func buildUserPrompt(question, mode string, packet evidencePacket) string {
 
 	if len(packet.CharacterRoles) > 0 {
 		sb.WriteString("## Character role context\n\n")
-		sb.WriteString("Use these compiled character-role records for principal/major/supporting roles, aliases, and character function. Include relied-on role IDs in records_used.\n\n")
+		sb.WriteString("Use these compiled character-role records for principal/major/supporting roles, aliases, and character function.\n\n")
 		for _, role := range packet.CharacterRoles {
 			writeCharacterRoleContext(&sb, role)
 		}
@@ -48,7 +48,7 @@ func buildUserPrompt(question, mode string, packet evidencePacket) string {
 
 	if len(packet.EntityContext) > 0 {
 		sb.WriteString("## Entity context\n\n")
-		sb.WriteString("Use this compiled context for character/entity identity, aliases, and scene-scoped appearances. Include relied-on entity IDs in records_used; cite paragraph IDs only from the evidence paragraphs below.\n\n")
+		sb.WriteString("Use this compiled context for character/entity identity, aliases, and scene-scoped appearances.\n\n")
 		for _, ctx := range packet.EntityContext {
 			writeEntityContext(&sb, ctx)
 		}
@@ -56,7 +56,7 @@ func buildUserPrompt(question, mode string, packet evidencePacket) string {
 
 	if len(packet.Digests) > 0 {
 		sb.WriteString("## Condensed evidence\n\n")
-		sb.WriteString("These digests were generated earlier in this ask run from paragraph evidence. They are higher-level records for records_used, not direct paragraph citations.\n\n")
+		sb.WriteString("These digests were generated earlier in this ask run from paragraph evidence. Use them for the covered range.\n\n")
 		for _, digest := range packet.Digests {
 			writeEvidenceDigest(&sb, digest)
 		}
@@ -64,7 +64,7 @@ func buildUserPrompt(question, mode string, packet evidencePacket) string {
 
 	if len(packet.SceneCards) > 0 {
 		sb.WriteString("## Scene context\n\n")
-		sb.WriteString("Use these scene records for broader chronology and structure. Include relied-on scene IDs in records_used.\n\n")
+		sb.WriteString("Use these scene records for broader chronology and structure.\n\n")
 		for _, c := range packet.SceneCards {
 			sb.WriteString("[")
 			sb.WriteString(c.SceneID)
@@ -94,7 +94,7 @@ func buildUserPrompt(question, mode string, packet evidencePacket) string {
 	sb.WriteString("## Question\n\n")
 	sb.WriteString(question)
 	sb.WriteString("\n\n")
-	sb.WriteString("Answer in JSON as specified. Cite only paragraph IDs listed in Evidence paragraphs. Put any summary, character role, entity, scene, or digest IDs you relied on in records_used.")
+	sb.WriteString("Answer in JSON as specified, with only answer and uncertainties. Do not restate evidence or list source IDs.")
 
 	return sb.String()
 }

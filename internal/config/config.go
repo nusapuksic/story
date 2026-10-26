@@ -31,6 +31,7 @@ type Config struct {
 	Compile    CompileConfig    `toml:"compile"`
 	LLM        LLMConfig        `toml:"llm"`
 	Decision   DecisionConfig   `toml:"decision"`
+	Ask        AskConfig        `toml:"ask"`
 	Embeddings EmbeddingsConfig `toml:"embeddings"`
 }
 
@@ -92,6 +93,44 @@ type DecisionConfig struct {
 	EnglishModel          string `toml:"english_model"`
 	MultilingualModel     string `toml:"multilingual_model"`
 	RequestTimeoutSeconds int    `toml:"request_timeout_seconds"`
+}
+
+// AskConfig bounds discussion prompts separately from compile windows.
+type AskConfig struct {
+	ContextWindowTokens int `toml:"context_window_tokens"`
+	OutputReserveTokens int `toml:"output_reserve_tokens"`
+}
+
+const (
+	DefaultAskContextWindowTokens = 4096
+	DefaultAskOutputReserveTokens = 768
+)
+
+func (c AskConfig) EffectiveContextWindowTokens() int {
+	if c.ContextWindowTokens == 0 {
+		return DefaultAskContextWindowTokens
+	}
+	return c.ContextWindowTokens
+}
+
+func (c AskConfig) EffectiveOutputReserveTokens() int {
+	if c.OutputReserveTokens == 0 {
+		return DefaultAskOutputReserveTokens
+	}
+	return c.OutputReserveTokens
+}
+
+func (c AskConfig) Validate() error {
+	if c.ContextWindowTokens < 0 || c.OutputReserveTokens < 0 {
+		return fmt.Errorf("ask context window and output reserve must be positive or omitted")
+	}
+	if c.EffectiveContextWindowTokens() < 1024 {
+		return fmt.Errorf("ask.context_window_tokens must be at least 1024")
+	}
+	if c.EffectiveOutputReserveTokens() < 128 || c.EffectiveOutputReserveTokens() >= c.EffectiveContextWindowTokens()/2 {
+		return fmt.Errorf("ask.output_reserve_tokens must be at least 128 and less than half the context window")
+	}
+	return nil
 }
 
 // SelectedModel chooses the explicit checkpoint for the project language.
@@ -187,6 +226,7 @@ func Default(projectID, title, language string) Config {
 			MultilingualModel:     "laya:multilingual",
 			RequestTimeoutSeconds: 60,
 		},
+		Ask: AskConfig{ContextWindowTokens: DefaultAskContextWindowTokens, OutputReserveTokens: DefaultAskOutputReserveTokens},
 	}
 }
 
@@ -208,6 +248,9 @@ func Load(projectDir string) (Config, error) {
 
 // Validate checks configuration values that affect bounded compilation.
 func (c Config) Validate() error {
+	if err := c.Ask.Validate(); err != nil {
+		return err
+	}
 	if c.Compile.SceneCardWorkers < 0 {
 		return fmt.Errorf("compile.scene_card_workers must be non-negative, got %d", c.Compile.SceneCardWorkers)
 	}

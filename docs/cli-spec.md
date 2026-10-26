@@ -224,6 +224,10 @@ english_model = "laya:en"
 multilingual_model = "laya:multilingual"
 request_timeout_seconds = 60
 
+[ask]
+context_window_tokens = 4096
+output_reserve_tokens = 768
+
 # Set maximum_output_tokens to 0 to omit max_tokens and use the provider default.
 [llm]
 default_provider = "local"
@@ -251,7 +255,7 @@ model = ""
 
 API keys must not be stored directly in story.toml. Remote credentials are referenced through environment variables or operating-system credential storage.
 
-`[decision]` is required for compilation and is independent of the text LLM provider. The compiler chooses `english_model` for `en` language tags and `multilingual_model` for other project languages. Before compilation it checks the Ollaya server and selected installed checkpoint, reporting how to start the server or install the missing checkpoint. It never pulls a model implicitly. An existing project must add this section before compiling.
+`[decision]` is required for compilation and is independent of the text LLM provider. The compiler chooses `english_model` for `en` language tags and `multilingual_model` for other project languages. Before compilation it checks the Ollaya server and selected installed checkpoint, reporting how to start the server or install the missing checkpoint. It never pulls a model implicitly. An existing project must add this section before compiling. Ask uses it for best-effort question triage and falls back to the discussion model if the service is unavailable. `[ask]` controls the discussion-model prompt budget independently of compile settings; omitted values use the shown 4K window and 768-token output reserve. The budget uses conservative estimates because OpenAI-compatible providers do not expose a shared tokenizer.
 
 5.1 Environment configuration
 
@@ -1279,37 +1283,17 @@ Human-readable output:
 
 Mara knows that the archive fire was deliberate, but she does not yet
 know that Elias survived.
-Evidence:
-  [ch-0004:p-0031]
-  [ch-0006:p-0088]
-Records used:
-  [book_summary]
-  [character_role:char-...]
 Uncertainty:
   The manuscript does not establish whether she has connected the seal
   on the warning to Elias at this point.
-Run: query-...
-Artifacts: .story/runs/query-...
 
 Machine-readable output:
 
 {
   "answer": "Mara knows ...",
   "mode": "continuity",
-  "evidence": [
-    {
-      "paragraph_id": "p-...",
-      "chapter_id": "ch-0004"
-    }
-  ],
   "uncertainties": [
     "The manuscript does not establish ..."
-  ],
-  "records_used": [
-    "book_summary",
-    "character_role:char-...",
-    "sc-...",
-    "digest-0001"
   ],
   "model_run": "query-...",
   "run_dir": ".story/runs/query-..."
@@ -1319,19 +1303,16 @@ Machine-readable output:
 
 The query engine:
 
-1. classifies the question into a narrow, summary, character, character-arc, theme/style, ending, or broad intent;
-2. retrieves more candidate paragraphs for broad intents so the cap is applied after planning rather than as opening-only truncation;
-3. adds generated book/chapter summaries for summary and structural questions;
-4. adds compiled entity context and `model/character_roles.jsonl` role records for character-shaped questions;
-5. adds scene-card coverage for broad questions when summaries are unavailable or insufficient;
-6. condenses overflowing broad paragraph packets into run-local digest records when no higher-level summaries or scene cards can carry coverage;
-7. constructs a bounded evidence packet with paragraph IDs, summary IDs, character-role IDs, entity IDs, scene IDs, and digest IDs;
-8. calls the discussion model, potentially after one or more condensation model calls;
-9. validates all returned paragraph citations against the final paragraph packet;
-10. validates all returned `records_used` IDs against supplied higher-level records;
-11. returns the answer with provenance.
+1. asks the configured Ollaya decision model to classify the question, mode, and chapter scope as bounded, open-ended, or uncertain, with one brief capped compiled book summary, or the matching chapter summary when `--chapter` is set, if available; otherwise the state identifies the book domain without a summary. This triage call selects only the answer route and receives no paragraph evidence packet;
+2. routes a high-confidence bounded question to a separate compact evidence decision with code-supplied choices, including an unknown option; ambiguous or unavailable triage uses the discussion path;
+3. classifies retrieval scope into a narrow, summary, character, character-arc, theme/style, ending, or broad intent;
+4. retrieves relevant paragraphs and trusted higher-level records under the chapter, generated-card, and stale-context policies;
+5. enforces a total packet budget before either answer call, preserving output headroom on the discussion path;
+6. validates a bounded decision and renders its answer and uncertainties deterministically, or calls the discussion model with a budgeted packet;
+7. rejects length-truncated model output, reducing the discussion packet for a bounded retry rather than accepting even parseable incomplete output;
+8. returns the answer and any uncertainties; run artifacts preserve every triage, decision, and discussion call for diagnostics.
 
-A query answer is never promoted into the story model automatically. Summary-shaped questions should use existing summaries when available. Character inventory/profile/development questions should use compiled entity and character-role context as much as possible. Paragraph citations remain strict: the model may only cite paragraph IDs listed in the final Evidence paragraphs section. Higher-level records belong in `records_used`, not in `evidence`. Broad structural questions may be answered from summaries, scene cards, character-role records, entity context, or ask-run digests with an empty paragraph evidence list when paragraph citations would be misleading. Condensed evidence digests are ephemeral query-run artifacts generated from validated paragraph packets; they are not persisted into the story model and do not create durable manuscript facts. When keyword retrieval misses an ending-shaped question, the fallback uses the tail of the scene-card timeline rather than the full scene-card set. Each query writes local run artifacts under `.story/runs/<query-id>/`, including latest request/prompt/response mirrors, per-model-call artifacts under `calls/`, response metadata, and errors when present. `.story/logs/runs.jsonl` receives the terminal status for both successful and failed query runs.
+A query answer is never promoted into the story model automatically. Ollaya triage is best-effort for projects without a usable decision service: those projects continue through the discussion path. Only validated, untruncated, sufficiently confident bounded choices can produce a definitive answer; missing evidence is unknown, never an inferred no. Summary-shaped questions should use existing summaries when available. Character inventory/profile/development questions should use compiled entity and character-role context as much as possible. Retrieved paragraphs and higher-level records guide the answer, but the response contains only the answer and genuine uncertainties; it does not repeat the evidence packet or list source IDs. Condensed evidence digests are ephemeral query-run artifacts generated from validated paragraph packets; they are not persisted into the story model and do not create durable manuscript facts. When keyword retrieval misses an ending-shaped question, the fallback uses the tail of the scene-card timeline rather than the full scene-card set. Each query writes local run artifacts under `.story/runs/<query-id>/`, including latest request/prompt/response mirrors, per-model-call artifacts under `calls/`, response metadata, and errors when present. `.story/logs/runs.jsonl` receives the terminal status for both successful and failed query runs.
 
 ⸻
 
@@ -1692,4 +1673,4 @@ ordered chapters
   → scene cards
   → narrative records
   → retrieved evidence
-  → answer with valid citations
+  → grounded answer with preserved uncertainty

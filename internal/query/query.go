@@ -6,8 +6,7 @@
 //  3. Collect the paragraph text for matched scenes.
 //  4. Construct a bounded evidence packet.
 //  5. Call the discussion model.
-//  6. Validate all evidence identifiers returned by the model.
-//  7. Return the answer with provenance.
+//  6. Return the answer and any uncertainty without repeating its sources.
 package query
 
 import (
@@ -17,8 +16,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nusapuksic/story/internal/decision"
 	"github.com/nusapuksic/story/internal/ids"
-	storyprompts "github.com/nusapuksic/story/internal/prompts"
 	"github.com/nusapuksic/story/internal/provider"
 	"github.com/nusapuksic/story/internal/retrieval"
 	"github.com/nusapuksic/story/internal/store"
@@ -27,12 +26,6 @@ import (
 // ErrInsufficientEvidence is returned when the retrieval step cannot find
 // enough evidence to attempt answering the question.
 var ErrInsufficientEvidence = errors.New("insufficient evidence to answer the question")
-
-// EvidenceItem is one piece of evidence cited in an answer.
-type EvidenceItem struct {
-	ParagraphID string `json:"paragraph_id"`
-	ChapterID   string `json:"chapter_id"`
-}
 
 // SummaryCharacterFinalState is final-state context for a book-level character
 // carried by a generated summary.
@@ -92,12 +85,6 @@ type Answer struct {
 	Answer string `json:"answer"`
 	// Mode is the query mode used (e.g. "recall", "continuity").
 	Mode string `json:"mode"`
-	// Evidence contains the paragraph citations validated against the evidence
-	// packet.  Citations not present in the packet are removed.
-	Evidence []EvidenceItem `json:"evidence"`
-	// RecordsUsed contains validated higher-level records used for answers
-	// where paragraph citations are too narrow or misleading.
-	RecordsUsed []string `json:"records_used,omitempty"`
 	// Uncertainties are hedges or open questions noted by the model.
 	Uncertainties []string `json:"uncertainties,omitempty"`
 	// QueryRunID is the identifier for this query run.
@@ -107,6 +94,18 @@ type Answer struct {
 
 // Options controls a query.
 type Options struct {
+	// Decider and DecisionModel enable book-oriented Ollaya triage using only
+	// the question and one capped compiled summary when available. When absent,
+	// ask continues directly to the discussion model.
+	Decider       decision.Decider
+	DecisionModel string
+	// LoadDiscussion is called only if a text-model answer or condensation is
+	// needed. It permits bounded answers without loading a discussion provider.
+	LoadDiscussion func() (provider.Provider, string, error)
+	// OnRoute receives ephemeral routing and fallback details for run audits.
+	OnRoute                func(RouteEvent)
+	AskContextWindowTokens int
+	AskOutputReserveTokens int
 	// QueryRunID optionally supplies the identifier for this query run. Empty
 	// generates a fresh query run ID.
 	QueryRunID string
@@ -142,8 +141,6 @@ type Options struct {
 // rawAnswer is the LLM response structure before validation.
 type rawAnswer struct {
 	Answer        string   `json:"answer"`
-	Evidence      []string `json:"evidence"`
-	RecordsUsed   []string `json:"records_used"`
 	Uncertainties []string `json:"uncertainties"`
 }
 
@@ -171,6 +168,21 @@ func Ask(
 	if opts.MaxEvidence <= 0 {
 		opts.MaxEvidence = 20
 	}
+	if len(opts.Summaries) == 0 {
+		// CLI callers provide reviewed summary context. Direct callers can use
+		// the indexed trusted summary before the routing decision as well.
+		rows, err := st.SummaryRowsForChapter(opts.ChapterID)
+		if err != nil {
+			return nil, fmt.Errorf("triage summary context: %w", err)
+		}
+		opts.Summaries = summaryContextsFromStoreRows(rows)
+	}
+	queryRunID := strings.TrimSpace(opts.QueryRunID)
+	if queryRunID == "" {
+		queryRunID = ids.NewQueryRunID()
+	}
+	opts.QueryRunID = queryRunID
+	bounded := triageQuestion(ctx, question, opts)
 	cardPolicy := sceneCardStatusPolicy(opts)
 	intent := classifyQueryIntent(question, opts.Mode, opts.ChapterID)
 
@@ -286,80 +298,36 @@ func Ask(
 			return nil, fmt.Errorf("entity context: %w", err)
 		}
 	}
+	// A bounded answer needs the same trusted retrieval sources but no text
+	// condensation call. The compact decision state is packed separately.
+	if bounded {
+		packet, packetErr := buildEvidencePacket(ctx, st, nil, "", question, opts, intent, ret, paragraphs, entityContext, usedParagraphFallback, cardPolicy)
+		if packetErr != nil {
+			return nil, packetErr
+		}
+		answer, handled, reason := answerBounded(ctx, question, opts, packet)
+		if handled {
+			answer.Mode = opts.Mode
+			answer.QueryRunID = queryRunID
+			return answer, nil
+		}
+		emitRoute(opts, RouteEvent{Stage: "bounded_answer", Route: "discussion", Reason: reason, Model: opts.DecisionModel})
+	}
+	if opts.LoadDiscussion != nil {
+		prov, model, err = opts.LoadDiscussion()
+		if err != nil {
+			return nil, fmt.Errorf("load discussion provider: %w", err)
+		}
+	}
+	if prov == nil {
+		return nil, errors.New("discussion provider is required")
+	}
 	packet, err := buildEvidencePacket(ctx, st, prov, model, question, opts, intent, ret, paragraphs, entityContext, usedParagraphFallback, cardPolicy)
 	if err != nil {
 		return nil, err
 	}
-
-	// Build sets of valid IDs for citation and record validation.
-	validIDs := make(map[string]string, len(packet.Paragraphs)) // id -> chapter_id
-	for _, p := range packet.Paragraphs {
-		validIDs[p.ID] = p.ChapterID
-	}
-	validRecords := packet.validRecordIDs()
-
-	// Step 5: Build the evidence packet and call the discussion model.
-	loadedPrompt, err := storyprompts.Load(opts.PromptsDir, storyprompts.AnswerQuestion)
-	if err != nil {
-		fallback, _ := storyprompts.Default(storyprompts.AnswerQuestion)
-		loadedPrompt = fallback
-	}
-	systemPrompt := buildSystemPrompt(loadedPrompt.Content, opts.Mode)
-	userPrompt := buildUserPrompt(question, opts.Mode, packet)
-
-	queryRunID := strings.TrimSpace(opts.QueryRunID)
-	if queryRunID == "" {
-		queryRunID = ids.NewQueryRunID()
-	}
-	req := provider.GenerationRequest{
-		Model: model,
-		Messages: []provider.Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
-		},
-		Temperature: 0.2,
-		MaxTokens:   2000,
-		JSONMode:    true,
-	}
-
-	resp, err := prov.Generate(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("discussion model call: %w", err)
-	}
-
-	// Step 6: Parse and validate the model response.
-	raw, err := parseAnswerResponse(resp.Content)
-	if err != nil {
-		return nil, fmt.Errorf("parse model response: %w", err)
-	}
-
-	// Step 7: Validate evidence citations – remove any IDs not in the packet.
-	var validatedEvidence []EvidenceItem
-	for _, pid := range raw.Evidence {
-		chapterID, ok := validIDs[pid]
-		if !ok {
-			continue // citation not in evidence packet; drop it
-		}
-		validatedEvidence = append(validatedEvidence, EvidenceItem{
-			ParagraphID: pid,
-			ChapterID:   chapterID,
-		})
-	}
-
-	validatedRecords := validateRecordIDs(raw.RecordsUsed, validRecords)
-	if len(validatedRecords) == 0 && len(validatedEvidence) == 0 && defaultRecordsUsedForIntent(intent) {
-		validatedRecords = packet.RecordsUsed
-	}
-
-	return &Answer{
-		Answer:        strings.TrimSpace(raw.Answer),
-		Mode:          opts.Mode,
-		Evidence:      validatedEvidence,
-		RecordsUsed:   validatedRecords,
-		Uncertainties: raw.Uncertainties,
-		QueryRunID:    queryRunID,
-		PromptVersion: loadedPrompt.Version,
-	}, nil
+	emitRoute(opts, RouteEvent{Stage: "discussion", Route: "discussion", Reason: "answer", Model: model})
+	return executeDiscussion(ctx, prov, model, question, opts, packet)
 }
 
 func selectFallbackSceneCards(question string, cards []store.SceneCardRow) []store.SceneCardRow {

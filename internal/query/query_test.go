@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -68,7 +69,7 @@ func TestAskReturnsAnswer(t *testing.T) {
 	st := openTestStore(t)
 	pid := seedStore(t, st)
 
-	answerJSON := `{"answer":"Mara hides the letter.","evidence":["` + pid + `"],"uncertainties":[]}`
+	answerJSON := `{"answer":"Mara hides the letter.","uncertainties":["The text does not say why."]}`
 	fake := &fakeProvider{response: answerJSON}
 
 	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
@@ -76,14 +77,21 @@ func TestAskReturnsAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	if ans.Answer == "" {
-		t.Error("expected non-empty answer")
+	if ans.Answer != "Mara hides the letter." {
+		t.Errorf("Answer = %q", ans.Answer)
 	}
-	if len(ans.Evidence) != 1 {
-		t.Errorf("expected 1 evidence item, got %d", len(ans.Evidence))
+	if len(ans.Uncertainties) != 1 || ans.Uncertainties[0] != "The text does not say why." {
+		t.Errorf("Uncertainties = %#v", ans.Uncertainties)
 	}
-	if ans.Evidence[0].ParagraphID != pid {
-		t.Errorf("expected evidence paragraph %s, got %s", pid, ans.Evidence[0].ParagraphID)
+	if len(fake.requests) != 1 || !strings.Contains(fake.requests[0].Messages[1].Content, pid) {
+		t.Fatalf("model prompt missing selected paragraph %s", pid)
+	}
+	encoded, err := json.Marshal(ans)
+	if err != nil {
+		t.Fatalf("marshal answer: %v", err)
+	}
+	if strings.Contains(string(encoded), `"evidence"`) || strings.Contains(string(encoded), `"records_used"`) {
+		t.Errorf("answer JSON includes citation metadata: %s", encoded)
 	}
 }
 
@@ -91,32 +99,13 @@ func TestAskNilContextUsesBackground(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedStore(t, st)
 
-	fake := &fakeProvider{response: `{"answer":"She hides it.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"She hides it.","uncertainties":[]}`}
 	_, err := query.Ask(nil, st, fake, "fake-model", "Where does Mara put the letter?", query.Options{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
 	if fake.gotNilContext {
 		t.Fatal("provider received nil context")
-	}
-}
-
-func TestAskStripsInvalidCitations(t *testing.T) {
-	st := openTestStore(t)
-	_ = seedStore(t, st)
-
-	// Model cites a paragraph ID that was NOT in the evidence packet.
-	answerJSON := `{"answer":"She hides it.","evidence":["p-INVENTED-ID"],"uncertainties":[]}`
-	fake := &fakeProvider{response: answerJSON}
-
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
-		"Where does Mara put the letter?", query.Options{})
-	if err != nil {
-		t.Fatalf("Ask: %v", err)
-	}
-	// The invalid citation should be stripped.
-	if len(ans.Evidence) != 0 {
-		t.Errorf("expected 0 validated evidence items (invalid citation stripped), got %d", len(ans.Evidence))
 	}
 }
 
@@ -136,7 +125,7 @@ func TestAskInsufficientEvidence(t *testing.T) {
 
 func TestAskAllowsSummaryOnlyContext(t *testing.T) {
 	st := openTestStore(t)
-	fake := &fakeProvider{response: `{"answer":"The story is about memory and place.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"The story is about memory and place.","uncertainties":[]}`}
 
 	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
 		"What is the theme of the story?", query.Options{
@@ -172,9 +161,9 @@ func TestAskAllowsSummaryOnlyContext(t *testing.T) {
 
 func TestAskSummaryQuestionPrefersBookSummaryRecord(t *testing.T) {
 	st := openTestStore(t)
-	fake := &fakeProvider{response: `{"answer":"This is the book summary.","evidence":[],"records_used":["book_summary"],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"This is the book summary.","uncertainties":[]}`}
 
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model", "Summarize the story.", query.Options{
+	_, err := query.Ask(context.Background(), st, fake, "fake-model", "Summarize the story.", query.Options{
 		Summaries: []query.SummaryContext{
 			{RecordType: "book_summary", Summary: "A book-level synopsis covers the whole story.", Themes: []string{"Memory"}},
 			{RecordType: "chapter_summary", ChapterID: "ch-0001", ChapterTitle: "Opening", Summary: "The opening chapter summary."},
@@ -182,9 +171,6 @@ func TestAskSummaryQuestionPrefersBookSummaryRecord(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
-	}
-	if len(ans.RecordsUsed) != 1 || ans.RecordsUsed[0] != "book_summary" {
-		t.Fatalf("RecordsUsed = %#v, want book_summary", ans.RecordsUsed)
 	}
 	prompt := fake.requests[0].Messages[1].Content
 	if !strings.Contains(prompt, "[book_summary] Book summary") || !strings.Contains(prompt, "A book-level synopsis") {
@@ -198,9 +184,9 @@ func TestAskSummaryQuestionPrefersBookSummaryRecord(t *testing.T) {
 func TestAskCharacterInventoryUsesRolesAndEntities(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedEntityContextForAsk(t, st)
-	fake := &fakeProvider{response: `{"answer":"Mara is the protagonist.","evidence":[],"records_used":["character_role:char-mara","entity-mara"],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"Mara is the protagonist.","uncertainties":[]}`}
 
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model", "Who are the main characters in the story?", query.Options{
+	_, err := query.Ask(context.Background(), st, fake, "fake-model", "Who are the main characters in the story?", query.Options{
 		CharacterRoles: []query.CharacterRoleContext{
 			{
 				CharacterID:     "char-mara",
@@ -217,9 +203,6 @@ func TestAskCharacterInventoryUsesRolesAndEntities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	if len(ans.RecordsUsed) != 2 || ans.RecordsUsed[0] != "character_role:char-mara" || ans.RecordsUsed[1] != "entity-mara" {
-		t.Fatalf("RecordsUsed = %#v, want role and entity", ans.RecordsUsed)
-	}
 	prompt := fake.requests[0].Messages[1].Content
 	for _, want := range []string{"## Character role context", "[character_role:char-mara]", "principal; protagonist", "## Entity context", "[entity-mara]"} {
 		if !strings.Contains(prompt, want) {
@@ -231,9 +214,9 @@ func TestAskCharacterInventoryUsesRolesAndEntities(t *testing.T) {
 func TestAskCharacterArcUsesNamedRoleWithoutCharacterKeyword(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedEntityContextForAsk(t, st)
-	fake := &fakeProvider{response: "{\"answer\":\"Mara grows less secretive.\",\"evidence\":[],\"records_used\":[\"character_role:char-mara\"],\"uncertainties\":[]}"}
+	fake := &fakeProvider{response: `{"answer":"Mara grows less secretive.","uncertainties":[]}`}
 
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model", "How does Mara change?", query.Options{
+	_, err := query.Ask(context.Background(), st, fake, "fake-model", "How does Mara change?", query.Options{
 		CharacterRoles: []query.CharacterRoleContext{
 			{
 				CharacterID:     "char-mara",
@@ -247,9 +230,6 @@ func TestAskCharacterArcUsesNamedRoleWithoutCharacterKeyword(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
-	}
-	if len(ans.RecordsUsed) != 1 || ans.RecordsUsed[0] != "character_role:char-mara" {
-		t.Fatalf("RecordsUsed = %#v, want character_role:char-mara", ans.RecordsUsed)
 	}
 	prompt := fake.requests[0].Messages[1].Content
 	for _, want := range []string{"## Character role context", "[character_role:char-mara]", "principal; protagonist"} {
@@ -272,18 +252,15 @@ func TestAskBroadOverflowCondensesAndBalancesParagraphs(t *testing.T) {
 	}
 	fake := &fakeProvider{responses: []string{
 		`{"summary":"The story moves from marker one to marker six.","support":["p-OVERVIEW0001","p-OVERVIEW0006"],"uncertainties":[]}`,
-		`{"answer":"The story spans the first and final markers.","evidence":[],"records_used":["digest-0001"],"uncertainties":[]}`,
+		`{"answer":"The story spans the first and final markers.","uncertainties":[]}`,
 	}}
 
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model", "Give me a broad overview of the whole story.", query.Options{MaxEvidence: 2})
+	_, err := query.Ask(context.Background(), st, fake, "fake-model", "Give me a broad overview of the whole story.", query.Options{MaxEvidence: 2})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
 	if len(fake.requests) != 2 {
 		t.Fatalf("Generate calls = %d, want condense + final answer", len(fake.requests))
-	}
-	if len(ans.RecordsUsed) != 1 || ans.RecordsUsed[0] != "digest-0001" {
-		t.Fatalf("RecordsUsed = %#v, want digest-0001", ans.RecordsUsed)
 	}
 	prompt := fake.requests[1].Messages[1].Content
 	for _, want := range []string{"## Condensed evidence", "[digest-0001]", "p-OVERVIEW0001", "p-OVERVIEW0006"} {
@@ -312,8 +289,8 @@ func TestAskPrioritizesSummaryEvidenceParagraphs(t *testing.T) {
 		t.Fatalf("insert theme paragraph: %v", err)
 	}
 
-	fake := &fakeProvider{response: `{"answer":"The theme is memory embedded in place.","evidence":["` + themePID + `"],"uncertainties":[]}`}
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
+	fake := &fakeProvider{response: `{"answer":"The theme is memory embedded in place.","uncertainties":[]}`}
+	_, err := query.Ask(context.Background(), st, fake, "fake-model",
 		"Where does Mara put the letter?", query.Options{
 			MaxEvidence: 1,
 			Summaries: []query.SummaryContext{
@@ -323,9 +300,6 @@ func TestAskPrioritizesSummaryEvidenceParagraphs(t *testing.T) {
 		})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
-	}
-	if len(ans.Evidence) != 1 || ans.Evidence[0].ParagraphID != themePID {
-		t.Fatalf("expected summary evidence %s to validate, got %#v", themePID, ans.Evidence)
 	}
 	prompt := fake.requests[0].Messages[1].Content
 	if !strings.Contains(prompt, "Memory embedded in place") || !strings.Contains(prompt, themePID) {
@@ -367,7 +341,7 @@ func TestAskUsesProvidedQueryRunID(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedStore(t, st)
 
-	fake := &fakeProvider{response: `{"answer":"She hides it.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"She hides it.","uncertainties":[]}`}
 	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
 		"Where does Mara put the letter?", query.Options{QueryRunID: "query-test-run"})
 	if err != nil {
@@ -380,9 +354,9 @@ func TestAskUsesProvidedQueryRunID(t *testing.T) {
 
 func TestAskIncludesEntityContextForCharacterQuestion(t *testing.T) {
 	st := openTestStore(t)
-	pid := seedEntityContextForAsk(t, st)
+	_ = seedEntityContextForAsk(t, st)
 
-	fake := &fakeProvider{response: `{"answer":"Mara knows the bell matters.","evidence":["` + pid + `"],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"Mara knows the bell matters.","uncertainties":[]}`}
 	_, err := query.Ask(context.Background(), st, fake, "fake-model", "What does Mara know about the bell?", query.Options{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
@@ -399,7 +373,7 @@ func TestAskOmitsEntityContextForUnrelatedQuestion(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedEntityContextForAsk(t, st)
 
-	fake := &fakeProvider{response: `{"answer":"The letter is hidden.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"The letter is hidden.","uncertainties":[]}`}
 	_, err := query.Ask(context.Background(), st, fake, "fake-model", "Where is the letter hidden?", query.Options{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
@@ -413,7 +387,7 @@ func TestAskOmitsEntityContextForUnrelatedQuestion(t *testing.T) {
 func TestAskExcludesStaleEntityContext(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedEntityContextForAsk(t, st)
-	fake := &fakeProvider{response: `{"answer":"The bell matters to Mara.","evidence":[]}`}
+	fake := &fakeProvider{response: `{"answer":"The bell matters to Mara."}`}
 	_, err := query.Ask(context.Background(), st, fake, "fake-model", "What does Mara know about the bell?", query.Options{ExcludeEntityContext: true})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
@@ -479,7 +453,7 @@ func TestAskDefaultMode(t *testing.T) {
 	st := openTestStore(t)
 	_ = seedStore(t, st)
 
-	fake := &fakeProvider{response: `{"answer":"She places it under the stove.","evidence":[]}`}
+	fake := &fakeProvider{response: `{"answer":"She places it under the stove."}`}
 	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
 		"Where does Mara put the letter?", query.Options{})
 	if err != nil {
@@ -492,9 +466,9 @@ func TestAskDefaultMode(t *testing.T) {
 
 func TestAskWithMarkdownCodeFence(t *testing.T) {
 	st := openTestStore(t)
-	pid := seedStore(t, st)
+	_ = seedStore(t, st)
 
-	fencedJSON := "```json\n{\"answer\":\"She hides it.\",\"evidence\":[\"" + pid + "\"],\"uncertainties\":[]}\n```"
+	fencedJSON := "```json\n{\"answer\":\"She hides it.\",\"uncertainties\":[]}\n```"
 	fake := &fakeProvider{response: fencedJSON}
 
 	ans, err := query.Ask(context.Background(), st, fake, "fake-model",
@@ -547,7 +521,7 @@ func seedSceneCardForAsk(t *testing.T, st *store.Store, status string) string {
 func TestAskExcludesGeneratedSceneCardsByDefault(t *testing.T) {
 	st := openTestStore(t)
 	seedSceneCardForAsk(t, st, "generated")
-	fake := &fakeProvider{response: `{"answer":"Only manuscript text is available.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"Only manuscript text is available.","uncertainties":[]}`}
 
 	_, err := query.Ask(context.Background(), st, fake, "fake-model", "letter changes hands", query.Options{})
 	if err != nil {
@@ -562,7 +536,7 @@ func TestAskExcludesGeneratedSceneCardsByDefault(t *testing.T) {
 func TestAskIncludeGeneratedAllowsGeneratedSceneCards(t *testing.T) {
 	st := openTestStore(t)
 	seedSceneCardForAsk(t, st, "generated")
-	fake := &fakeProvider{response: `{"answer":"The generated card is available.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"The generated card is available.","uncertainties":[]}`}
 
 	_, err := query.Ask(context.Background(), st, fake, "fake-model", "letter changes hands", query.Options{IncludeGenerated: true})
 	if err != nil {
@@ -612,13 +586,10 @@ func TestAskEndingFallbackUsesTailSceneCardsAndEvidence(t *testing.T) {
 		}
 	}
 
-	fake := &fakeProvider{response: `{"answer":"The story closes on the final marker.","evidence":["` + finalPID + `"],"uncertainties":[]}`}
-	ans, err := query.Ask(context.Background(), st, fake, "fake-model", "How does the story end? Is it complete?", query.Options{})
+	fake := &fakeProvider{response: `{"answer":"The story closes on the final marker.","uncertainties":[]}`}
+	_, err := query.Ask(context.Background(), st, fake, "fake-model", "How does the story end? Is it complete?", query.Options{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
-	}
-	if len(ans.Evidence) != 1 || ans.Evidence[0].ParagraphID != finalPID {
-		t.Fatalf("expected final evidence %s to validate, got %#v", finalPID, ans.Evidence)
 	}
 	prompt := fake.requests[0].Messages[1].Content
 	for _, want := range []string{"Scene card 5", "Scene card 8", finalPID, "Marker paragraph 8."} {
@@ -676,7 +647,7 @@ func TestAskChapterFallbackSceneCardsStayInChapter(t *testing.T) {
 			t.Fatalf("insert scene card %s: %v", ch.sceneID, err)
 		}
 	}
-	fake := &fakeProvider{response: `{"answer":"Only chapter one context is available.","evidence":[],"uncertainties":[]}`}
+	fake := &fakeProvider{response: `{"answer":"Only chapter one context is available.","uncertainties":[]}`}
 
 	_, err := query.Ask(context.Background(), st, fake, "fake-model", "zzzxxy", query.Options{ChapterID: "ch-0001"})
 	if err != nil {
