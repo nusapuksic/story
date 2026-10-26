@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nusapuksic/story/internal/config"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	storyprompts "github.com/nusapuksic/story/internal/prompts"
 	"github.com/nusapuksic/story/internal/provider"
@@ -27,7 +28,6 @@ func newDoctorCmd() *cobra.Command {
 			return runDoctor()
 		},
 	}
-	cmd.AddCommand(newLLMCmd())
 	return cmd
 }
 
@@ -56,6 +56,16 @@ func runDoctor() error {
 		return fmt.Errorf("doctor: %w", err)
 	}
 	check("project configuration", true, "")
+	// Durable state is canonical in v0.2. The rebuildable .story index can be
+	// recreated, but a missing/corrupt root database requires recovery rather
+	// than silently minting new paragraph identities.
+	durable, durableErr := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	check("durable story database", durableErr == nil, fmt.Sprintf("%v", durableErr))
+	if durableErr == nil {
+		_, metadataErr := durable.Metadata()
+		check("durable project metadata", metadataErr == nil, fmt.Sprintf("%v", metadataErr))
+		_ = durable.Close()
+	}
 
 	// Check canonical directories exist.
 	for _, d := range []string{project.ManuscriptDir, project.ModelDir, project.PromptsDir} {
@@ -295,7 +305,7 @@ func newConfigCmd() *cobra.Command {
 			info("Project ID:  %s", cfg.ProjectID)
 			info("Title:       %s", cfg.Title)
 			info("Language:    %s", cfg.Language)
-			info("LLM default: %s", cfg.LLM.DefaultProvider)
+			info("Evidence limit: %d bytes", cfg.Task.EvidenceLimitBytes)
 			return nil
 		},
 	})
@@ -320,7 +330,7 @@ func newConfigCmd() *cobra.Command {
 
 // validateConfig performs basic semantic validation of the config.
 func validateConfig(cfg config.Config) error {
-	if cfg.Version != 1 {
+	if cfg.Version != 1 && cfg.Version != 2 {
 		return fmt.Errorf("unsupported config version %d", cfg.Version)
 	}
 	if cfg.ProjectID == "" {

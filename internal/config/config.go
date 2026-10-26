@@ -33,6 +33,16 @@ type Config struct {
 	Decision   DecisionConfig   `toml:"decision"`
 	Ask        AskConfig        `toml:"ask"`
 	Embeddings EmbeddingsConfig `toml:"embeddings"`
+	// Task is the provider-independent policy used by v0.2 host-agent work.
+	// The legacy inference sections above stay readable for v0.1 projects but
+	// are intentionally never emitted for new projects.
+	Task TaskConfig `toml:"task"`
+}
+
+// TaskConfig controls bounded host-agent task preparation without identifying
+// or configuring the host's model.
+type TaskConfig struct {
+	EvidenceLimitBytes int `toml:"evidence_limit_bytes"`
 }
 
 // ManuscriptConfig configures canonical manuscript handling.
@@ -171,7 +181,7 @@ type EmbeddingsConfig struct {
 // Default returns the default configuration for a new project.
 func Default(projectID, title, language string) Config {
 	return Config{
-		Version:   1,
+		Version:   2,
 		ProjectID: projectID,
 		Title:     title,
 		Language:  language,
@@ -180,53 +190,29 @@ func Default(projectID, title, language string) Config {
 			ChapterBoundary:   "hard",
 			SceneBreakMarkers: []string{"***", "* * *", "---", "§"},
 		},
+		// Retained in memory for legacy readers. Version 2 serialization writes
+		// only deterministic task policy, so these never become provider setup.
 		Compile: CompileConfig{
 			TargetContextTokens:     12000,
-			MaximumOutputTokens:     0,
 			WindowOverlapParagraphs: 3,
 			SceneDetection:          "hybrid",
 			SceneCardFailurePolicy:  "retry-fallback",
 			SceneCardWorkers:        DefaultSceneCardWorkers,
 			Verification:            true,
 			VerificationMode:        "selective",
-			AutoAcceptVerified:      false,
-			Temperature:             0.1,
 		},
-		LLM: LLMConfig{
-			DefaultProvider: "local",
-			Providers: map[string]LLMProviderConfig{
-				"local": {
-					Type:                  "openai-compatible",
-					BaseURL:               "http://127.0.0.1:11434/v1",
-					APIKeyEnv:             "",
-					RequestTimeoutSeconds: 300,
-				},
-			},
-			Roles: map[string]LLMRoleConfig{
-				"extraction": {
-					Provider:      "local",
-					Model:         "",
-					PromptProfile: "conservative",
-				},
-				"verification": {
-					Provider:      "local",
-					Model:         "",
-					PromptProfile: "strict-evidence",
-				},
-				"discussion": {
-					Provider:      "local",
-					Model:         "",
-					PromptProfile: "literary-analysis",
-				},
-			},
-		},
-		Decision: DecisionConfig{
-			BaseURL:               "http://127.0.0.1:11435",
-			EnglishModel:          "laya:en",
-			MultilingualModel:     "laya:multilingual",
-			RequestTimeoutSeconds: 60,
-		},
-		Ask: AskConfig{ContextWindowTokens: DefaultAskContextWindowTokens, OutputReserveTokens: DefaultAskOutputReserveTokens},
+		// Compatibility-only in-memory defaults for v0.1 readers. Save omits
+		// them from v0.2 projects and the v0.2 command paths never activate them.
+		LLM: LLMConfig{DefaultProvider: "local", Providers: map[string]LLMProviderConfig{
+			"local": {Type: "openai-compatible", BaseURL: "http://127.0.0.1:11434/v1", RequestTimeoutSeconds: 300},
+		}, Roles: map[string]LLMRoleConfig{
+			"extraction":   {Provider: "local", PromptProfile: "conservative"},
+			"verification": {Provider: "local", PromptProfile: "strict-evidence"},
+			"discussion":   {Provider: "local", PromptProfile: "literary-analysis"},
+		}},
+		Decision: DecisionConfig{BaseURL: "http://127.0.0.1:11435", EnglishModel: "laya:en", MultilingualModel: "laya:multilingual", RequestTimeoutSeconds: 60},
+		Ask:      AskConfig{ContextWindowTokens: DefaultAskContextWindowTokens, OutputReserveTokens: DefaultAskOutputReserveTokens},
+		Task:     TaskConfig{EvidenceLimitBytes: 96 * 1024},
 	}
 }
 
@@ -237,7 +223,7 @@ func Load(projectDir string) (Config, error) {
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return Config{}, fmt.Errorf("load %s: %w", path, err)
 	}
-	if cfg.Version != 1 {
+	if cfg.Version != 1 && cfg.Version != 2 {
 		return Config{}, fmt.Errorf("load %s: unsupported config version %d", path, cfg.Version)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -248,6 +234,15 @@ func Load(projectDir string) (Config, error) {
 
 // Validate checks configuration values that affect bounded compilation.
 func (c Config) Validate() error {
+	if strings.TrimSpace(c.ProjectID) == "" {
+		return fmt.Errorf("project_id is required")
+	}
+	if c.Version == 2 {
+		if c.Task.EvidenceLimitBytes < 0 {
+			return fmt.Errorf("task.evidence_limit_bytes must be non-negative")
+		}
+		return nil
+	}
 	if err := c.Ask.Validate(); err != nil {
 		return err
 	}
@@ -277,7 +272,20 @@ func Save(projectDir string, cfg Config) error {
 		return fmt.Errorf("save %s: %w", path, err)
 	}
 	defer os.Remove(tmp.Name())
-	if err := toml.NewEncoder(tmp).Encode(cfg); err != nil {
+	value := any(cfg)
+	if cfg.Version == 2 {
+		// Do not leak a localhost provider, model name, credential variable, or
+		// inference tuning into newly initialized host-agent projects.
+		value = struct {
+			Version    int              `toml:"version"`
+			ProjectID  string           `toml:"project_id"`
+			Title      string           `toml:"title"`
+			Language   string           `toml:"language"`
+			Manuscript ManuscriptConfig `toml:"manuscript"`
+			Task       TaskConfig       `toml:"task"`
+		}{cfg.Version, cfg.ProjectID, cfg.Title, cfg.Language, cfg.Manuscript, cfg.Task}
+	}
+	if err := toml.NewEncoder(tmp).Encode(value); err != nil {
 		tmp.Close()
 		return fmt.Errorf("save %s: %w", path, err)
 	}

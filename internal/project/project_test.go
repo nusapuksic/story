@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	storyprompts "github.com/nusapuksic/story/internal/prompts"
 )
 
 func TestMain(m *testing.M) {
@@ -34,6 +32,7 @@ func TestInitCreatesLayout(t *testing.T) {
 	}
 	for _, d := range []string{
 		"story.toml",
+		"story.sqlite",
 		"source/original", "source/import-records",
 		"manuscript/chapters",
 		"model/scenes.jsonl", "reviews/decisions.jsonl",
@@ -54,14 +53,14 @@ func TestInitCreatesLayout(t *testing.T) {
 	}
 }
 
-func TestOpenSyncsOlderPromptDefaults(t *testing.T) {
+func TestOpenInspectDoesNotRewriteV2PromptFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "novel")
 	created, err := Init(dir, InitOptions{Title: "Prompted Novel"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	promptPath := filepath.Join(dir, PromptsDir, storyprompts.BookSummary)
+	promptPath := filepath.Join(dir, PromptsDir, "book-summary.md")
 	oldPrompt := "<!-- prompt_version: book-summary-v1 -->\n\nold local summary prompt\n"
 	if err := os.WriteFile(promptPath, []byte(oldPrompt), 0o644); err != nil {
 		t.Fatal(err)
@@ -80,113 +79,24 @@ func TestOpenSyncsOlderPromptDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	if version := storyprompts.VersionFromText(content); version != "book-summary-v2" {
-		t.Fatalf("book summary prompt version = %q, want book-summary-v2\n%s", version, content)
-	}
-	if strings.Contains(content, "old local summary prompt") {
-		t.Fatalf("older project prompt was not replaced:\n%s", content)
+	if !strings.Contains(content, "old local summary prompt") {
+		t.Fatalf("v2 open unexpectedly rewrote project prompt:\n%s", content)
 	}
 }
-func TestInitDefaultModelPopulatesLLMRoles(t *testing.T) {
+func TestInitIsProviderFree(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "novel")
-	p, err := Init(dir, InitOptions{Title: "My Novel", DefaultModel: "llama3.1"})
+	_, err := Init(dir, InitOptions{Title: "My Novel"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"extraction", "verification", "discussion"} {
-		role, ok := p.Config.LLM.Roles[name]
-		if !ok {
-			t.Fatalf("missing role %q", name)
+	data, err := os.ReadFile(filepath.Join(dir, "story.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"[llm]", "[decision]", "[ask]", "[embeddings]", "127.0.0.1"} {
+		if strings.Contains(string(data), forbidden) {
+			t.Errorf("provider configuration leaked into v2 story.toml: %s", forbidden)
 		}
-		if role.Model != "llama3.1" {
-			t.Errorf("role %s model = %q, want llama3.1", name, role.Model)
-		}
-	}
-
-	reopened, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reopened.Config.LLM.Roles["discussion"].Model != "llama3.1" {
-		t.Errorf("reopened discussion model = %q, want llama3.1", reopened.Config.LLM.Roles["discussion"].Model)
-	}
-}
-
-func TestInitUsesEnvConfigDefaults(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "env.toml")
-	data := []byte(`
-[llm]
-default_model = "llama3.1:8b"
-base_url = "http://192.168.1.50:11434/v1"
-request_timeout_seconds = 180
-`)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("STORY_ENV_CONFIG", path)
-
-	dir := filepath.Join(t.TempDir(), "novel")
-	p, err := Init(dir, InitOptions{Title: "My Novel"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, name := range []string{"extraction", "verification", "discussion"} {
-		role := p.Config.LLM.Roles[name]
-		if role.Model != "llama3.1:8b" {
-			t.Errorf("role %s model = %q, want llama3.1:8b", name, role.Model)
-		}
-	}
-	local := p.Config.LLM.Providers["local"]
-	if local.BaseURL != "http://192.168.1.50:11434/v1" {
-		t.Errorf("base URL = %q, want LAN server", local.BaseURL)
-	}
-	if local.RequestTimeoutSeconds != 180 {
-		t.Errorf("timeout = %d, want 180", local.RequestTimeoutSeconds)
-	}
-}
-
-func TestInitOptionsOverrideEnvConfigDefaults(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "env.toml")
-	data := []byte(`
-[llm]
-default_model = "env-model"
-base_url = "http://192.168.1.50:11434/v1"
-`)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("STORY_ENV_CONFIG", path)
-
-	dir := filepath.Join(t.TempDir(), "novel")
-	p, err := Init(dir, InitOptions{
-		Title:        "My Novel",
-		DefaultModel: "flag-model",
-		LLMBaseURL:   "http://10.0.0.5:1234/v1",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if p.Config.LLM.Roles["discussion"].Model != "flag-model" {
-		t.Errorf("discussion model = %q, want flag-model", p.Config.LLM.Roles["discussion"].Model)
-	}
-	if p.Config.LLM.Providers["local"].BaseURL != "http://10.0.0.5:1234/v1" {
-		t.Errorf("base URL = %q, want explicit flag URL", p.Config.LLM.Providers["local"].BaseURL)
-	}
-}
-
-func TestOpenOrInitInitializesWithDefaultModel(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "generated")
-	p, initialized, err := OpenOrInit(dir, InitOptions{DefaultModel: "mistral"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !initialized {
-		t.Fatal("initialized = false, want true")
-	}
-	if p.Config.LLM.Roles["extraction"].Model != "mistral" {
-		t.Errorf("extraction model = %q, want mistral", p.Config.LLM.Roles["extraction"].Model)
 	}
 }
 

@@ -25,8 +25,6 @@ func newImportCmd() *cobra.Command {
 
 func newImportMDCmd() *cobra.Command {
 	var opts importmd.Options
-	var defaultModel string
-	var llmBaseURL string
 	ignoreBeforeFirst := true
 	cmd := &cobra.Command{
 		Use:   "md <path>",
@@ -35,9 +33,7 @@ func newImportMDCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.RequireEmptyBeforeFirst = !ignoreBeforeFirst
 			p, initialized, err := project.OpenOrInit(flags.projectDir, project.InitOptions{
-				Title:        opts.Title,
-				DefaultModel: defaultModel,
-				LLMBaseURL:   llmBaseURL,
+				Title: opts.Title,
 			})
 			if err != nil {
 				return err
@@ -72,8 +68,6 @@ func newImportMDCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.TOC, "toc", "", "explicit source manifest path")
 	cmd.Flags().StringVar(&opts.Pattern, "pattern", "*.md", "source file glob")
 	cmd.Flags().StringVar(&opts.Title, "title", "", "project title override")
-	cmd.Flags().StringVar(&defaultModel, "model", "", "model ID to use for all LLM roles when initializing a project")
-	cmd.Flags().StringVar(&llmBaseURL, "llm-base-url", "", "OpenAI-compatible LLM server base URL when initializing a project")
 	cmd.Flags().BoolVar(&opts.Replace, "replace", false, "replace an existing canonical manuscript")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "detect and report without modifying the manuscript")
 	cmd.Flags().IntVar(&opts.ChapterHeadingLevel, "chapter-heading-level", 1, "heading level for splitting a continuous Markdown file")

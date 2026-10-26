@@ -104,12 +104,13 @@ func newRootCmd() *cobra.Command {
 		newInspectCmd(),
 		newStatusCmd(),
 		newDoctorCmd(),
-		newStandaloneLLMCmd(),
 		newConfigCmd(),
 		newCompileCmd(),
+		newTasksCmd(),
 		newReviewCmd(),
 		newSearchCmd(),
-		newAskCmd(),
+		newContextCmd(),
+		newRetiredAskCmd(),
 	)
 	return root
 }

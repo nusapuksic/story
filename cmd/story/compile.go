@@ -20,37 +20,30 @@ import (
 
 func newCompileCmd() *cobra.Command {
 	var (
-		layer            string
-		chapterID        string
-		force            bool
-		strictExtraction bool
+		layer     string
+		goal      string
+		chapterID string
+		all       bool
+		plan      bool
+		resume    string
+		force     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "compile",
-		Short: "Compile the manuscript into a layered story model",
-		Long: `Compile constructs the story model from the canonical manuscript.
-
-Supported layers:
-  scenes        Detect scene boundaries (explicit + Laya decisions or configured deterministic mode)
-  scene-cards   Extract structured scene cards using the configured LLM
-  verification  Verify generated scene cards against cited manuscript evidence
-  entities      Consolidate entities and scene-scoped occurrences from scene-card signals
-  character-identities Resolve book-level character identities from canonical entities
-  principals    Classify narrative roles for resolved character identities
-  summaries     Generate chapter summaries and an editorial book synopsis using the configured LLM
-
-Without --layer, all implemented layers are run in order: scenes, scene-cards, verification when enabled, entities, character-identities, principals, summaries.
-
-Scene-card extraction retries invalid model output once, retries timeouts with compact context, and then writes a deterministic fallback card. Use --strict-extraction for developer/debug runs that should fail immediately.`,
-		Args: cobra.NoArgs,
+		Short: "Plan and issue explicit host-agent analysis work",
+		Long:  "Compile prepares deterministic, durable work for the host agent. Story never contacts a model; use story tasks next and submit to complete the loop.",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCompile(cmd.Context(), layer, chapterID, force, strictExtraction)
+			return runAgentCompile(goal, layer, chapterID, all, plan, resume, force)
 		},
 	}
-	cmd.Flags().StringVar(&layer, "layer", "", "restrict to one layer: scenes, scene-cards, verification, entities, character-identities, principals, or summaries")
-	cmd.Flags().StringVar(&chapterID, "chapter", "", "restrict to one chapter (e.g. ch-0001)")
-	cmd.Flags().BoolVar(&force, "force", false, "recompute already-generated records")
-	cmd.Flags().BoolVar(&strictExtraction, "strict-extraction", false, "fail on invalid scene-card model output or timeouts instead of retrying and falling back")
+	cmd.Flags().StringVar(&goal, "goal", "", "analysis goal: scene-analysis, chapter-summary, book-summary, character-map, role-analysis, or semantic-review")
+	cmd.Flags().StringVar(&layer, "layer", "", "lower-level analysis layer selection")
+	cmd.Flags().StringVar(&chapterID, "chapter", "", "restrict a goal or layer to one chapter")
+	cmd.Flags().BoolVar(&all, "all", false, "request the complete supported analysis pipeline")
+	cmd.Flags().BoolVar(&plan, "plan", false, "preview required work without creating a run")
+	cmd.Flags().StringVar(&resume, "resume", "", "resume an explicit durable run ID")
+	cmd.Flags().BoolVar(&force, "force", false, "create a fresh request for the selected closure")
 	cmd.AddCommand(newCompileStatusCmd(), newCompilePrincipalsCmd())
 	return cmd
 }
@@ -331,10 +324,10 @@ func newCompilePrincipalsCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "principals",
-		Short: "Create book-level character IDs and classify principal character roles",
+		Short: "Prepare host-agent role-analysis work",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCompile(cmd.Context(), compiler.LayerPrincipals, "", force, false)
+			return runAgentCompile("role-analysis", "", "", false, false, "", force)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "recompute character role assessments")

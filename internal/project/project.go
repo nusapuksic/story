@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/nusapuksic/story/internal/config"
-	"github.com/nusapuksic/story/internal/envconfig"
 	"github.com/nusapuksic/story/internal/ids"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/prompts"
 )
 
@@ -45,7 +44,10 @@ const (
 	LocksDir          = ".story/locks"
 	LogsDir           = ".story/logs"
 	IndexPath         = ".story/index.sqlite"
-	TOCPath           = "manuscript/toc.toml"
+	// StoryDBPath is durable canonical manuscript state. Unlike IndexPath, it
+	// must survive cache/index rebuilds.
+	StoryDBPath = "story.sqlite"
+	TOCPath     = "manuscript/toc.toml"
 )
 
 var canonicalDirs = []string{
@@ -127,26 +129,45 @@ func Init(dir string, opts InitOptions) (*Project, error) {
 	}
 
 	cfg := config.Default(ids.NewProjectID(), opts.Title, opts.Language)
-	if err := applyInitLLMDefaults(&cfg, opts); err != nil {
-		return nil, fmt.Errorf("init %s: %w", dir, err)
-	}
 	if err := config.Save(dir, cfg); err != nil {
 		return nil, fmt.Errorf("init %s: %w", dir, err)
+	}
+	repo, err := manuscriptrepo.Initialize(filepath.Join(dir, StoryDBPath), manuscriptrepo.ProjectMetadata{ProjectID: cfg.ProjectID})
+	if err != nil {
+		return nil, fmt.Errorf("init %s: initialize durable manuscript storage: %w", dir, err)
+	}
+	if err := repo.Close(); err != nil {
+		return nil, fmt.Errorf("init %s: close durable manuscript storage: %w", dir, err)
 	}
 	return &Project{Dir: dir, Config: cfg}, nil
 }
 
 // Open loads an existing project rooted at dir.
 func Open(dir string) (*Project, error) {
+	p, err := OpenInspect(dir)
+	if err != nil {
+		return nil, err
+	}
+	// Existing v0.1 projects retain their prompt-upgrade behavior. New v0.2
+	// projects are read-only on open: inspection must never synchronize or
+	// rewrite project content as a side effect.
+	if p.Config.Version == 1 {
+		if _, err := prompts.SyncDefaults(filepath.Join(dir, PromptsDir)); err != nil {
+			return nil, fmt.Errorf("open %s: sync prompts: %w", dir, err)
+		}
+	}
+	return p, nil
+}
+
+// OpenInspect opens a project without writing prompts, indexes, or any other
+// canonical state. Read-only CLI and MCP operations use this boundary.
+func OpenInspect(dir string) (*Project, error) {
 	if _, err := os.Stat(filepath.Join(dir, config.FileName)); err != nil {
 		return nil, fmt.Errorf("open %s: %w: missing %s", dir, ErrInvalidProject, config.FileName)
 	}
 	cfg, err := config.Load(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w: %v", dir, ErrInvalidProject, err)
-	}
-	if _, err := prompts.SyncDefaults(filepath.Join(dir, PromptsDir)); err != nil {
-		return nil, fmt.Errorf("open %s: sync prompts: %w", dir, err)
 	}
 	return &Project{Dir: dir, Config: cfg}, nil
 }
@@ -192,60 +213,6 @@ func (p *Project) ResetModelFiles() error {
 		}
 	}
 	return nil
-}
-
-func applyInitLLMDefaults(cfg *config.Config, opts InitOptions) error {
-	env, _, _, err := envconfig.Load()
-	if err != nil {
-		return err
-	}
-
-	model := strings.TrimSpace(opts.DefaultModel)
-	if model == "" {
-		model = env.LLM.DefaultModel
-	}
-	if model != "" {
-		for name, role := range cfg.LLM.Roles {
-			role.Model = model
-			cfg.LLM.Roles[name] = role
-		}
-	}
-
-	baseURL := strings.TrimRight(strings.TrimSpace(opts.LLMBaseURL), "/")
-	if baseURL == "" {
-		baseURL = env.LLM.BaseURL
-	}
-	if baseURL != "" {
-		setDefaultProviderBaseURL(cfg, baseURL)
-	}
-	if env.LLM.APIKeyEnv != "" {
-		setDefaultProviderAPIKeyEnv(cfg, env.LLM.APIKeyEnv)
-	}
-	if env.LLM.RequestTimeoutSeconds > 0 {
-		setDefaultProviderTimeout(cfg, env.LLM.RequestTimeoutSeconds)
-	}
-	return nil
-}
-
-func setDefaultProviderBaseURL(cfg *config.Config, baseURL string) {
-	providerName := cfg.LLM.DefaultProvider
-	pc := cfg.LLM.Providers[providerName]
-	pc.BaseURL = baseURL
-	cfg.LLM.Providers[providerName] = pc
-}
-
-func setDefaultProviderAPIKeyEnv(cfg *config.Config, apiKeyEnv string) {
-	providerName := cfg.LLM.DefaultProvider
-	pc := cfg.LLM.Providers[providerName]
-	pc.APIKeyEnv = apiKeyEnv
-	cfg.LLM.Providers[providerName] = pc
-}
-
-func setDefaultProviderTimeout(cfg *config.Config, timeoutSeconds int) {
-	providerName := cfg.LLM.DefaultProvider
-	pc := cfg.LLM.Providers[providerName]
-	pc.RequestTimeoutSeconds = timeoutSeconds
-	cfg.LLM.Providers[providerName] = pc
 }
 
 func touch(path string) error {

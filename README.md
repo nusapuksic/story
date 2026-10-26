@@ -1,4 +1,15 @@
 # story
+
+> **v0.2 transition preview.** The provider/Ollaya instructions below describe
+> the historical v0.1 engine. New v0.2 projects are provider-free: Story does
+> not contact a model server or read `env.toml`. Use your host agent with
+> `story context`, `story compile --plan --goal <goal>`, `story compile --goal
+> <goal>`, and `story tasks next|submit|status`. The packaged instructions are
+> [integrations/agent/skills/story-analysis](integrations/agent/skills/story-analysis/SKILL.md).
+> Root-level `story.sqlite` is durable canonical state; `.story/index.sqlite`
+> remains a disposable projection. `story ask` is a migration tombstone—use
+> retrieved evidence with your host agent instead.
+
 A local-first Go CLI that compiles a fiction manuscript into a layered, source-addressable story model.
 
 The authoritative specification is [docs/cli-spec.md](docs/cli-spec.md).
