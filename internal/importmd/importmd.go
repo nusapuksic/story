@@ -12,6 +12,7 @@ import (
 	"github.com/nusapuksic/story/internal/config"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
@@ -103,6 +104,9 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 	if tocExists && !opts.Replace && !opts.DryRun {
 		return nil, fmt.Errorf("import md %s: %w", sourcePath, ErrManuscriptConflict)
 	}
+	if tocExists && opts.Replace && p.Config.Version >= 2 {
+		return nil, fmt.Errorf("import md %s: v0.2 replacement imports require explicit story sync/reconciliation; the existing durable paragraph history was not changed", sourcePath)
+	}
 
 	info, err := os.Stat(sourcePath)
 	if err != nil {
@@ -154,6 +158,24 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 
 	if err := commitCanonicalManuscript(p, runID, prep.Chapters, opts.Replace); err != nil {
 		return nil, err
+	}
+	// Canonical Markdown is clean in v0.2. Persist the importer-assigned
+	// identities immediately after the staged filesystem commit; the index is
+	// rebuilt from this durable snapshot rather than marker comments. A later
+	// sync/reconciliation command owns replacement revisions and recovery.
+	if p.Config.Version >= 2 {
+		repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+		if err != nil {
+			return nil, fmt.Errorf("open durable manuscript storage after import: %w", err)
+		}
+		err = repo.StoreBaseline(prep.Chapters)
+		closeErr := repo.Close()
+		if err != nil {
+			return nil, fmt.Errorf("persist durable manuscript baseline: %w", err)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close durable manuscript storage: %w", closeErr)
+		}
 	}
 
 	// Update the project title when the source provides one.

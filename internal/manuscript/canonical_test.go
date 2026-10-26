@@ -3,10 +3,11 @@ package manuscript
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestRenderLoadRoundTrip(t *testing.T) {
+func TestRenderLoadCleanMarkdown(t *testing.T) {
 	ch := &Chapter{
 		ID:        "ch-0001",
 		Order:     1,
@@ -29,6 +30,13 @@ func TestRenderLoadRoundTrip(t *testing.T) {
 	if err := WriteChapter(dir, ch); err != nil {
 		t.Fatal(err)
 	}
+	data, err := os.ReadFile(filepath.Join(dir, ch.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "story:paragraph") {
+		t.Fatalf("clean canonical Markdown contains an embedded identifier: %s", data)
+	}
 
 	markers := []string{"***", "* * *", "---", "§"}
 	got, err := LoadChapter(dir, TOCEntry{ID: ch.ID, Order: 1, Title: ch.Title, File: ch.File, SourceKey: ch.SourceKey}, markers)
@@ -49,8 +57,8 @@ func TestRenderLoadRoundTrip(t *testing.T) {
 		if g.Text != want.Text {
 			t.Errorf("block %d text = %q, want %q", i, g.Text, want.Text)
 		}
-		if g.ParagraphID != want.ParagraphID {
-			t.Errorf("block %d id = %q, want %q", i, g.ParagraphID, want.ParagraphID)
+		if g.ParagraphID != "" {
+			t.Errorf("block %d id = %q, want clean Markdown to omit it", i, g.ParagraphID)
 		}
 	}
 	// Line numbers recorded during render must match the loaded file.
@@ -62,7 +70,7 @@ func TestRenderLoadRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoadChapterRejectsMissingParagraphID(t *testing.T) {
+func TestLoadChapterLegacyRejectsMissingParagraphID(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "chapters"), 0o755); err != nil {
 		t.Fatal(err)
@@ -71,8 +79,26 @@ func TestLoadChapterRejectsMissingParagraphID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "chapters", "ch-0001.md"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := LoadChapter(dir, TOCEntry{ID: "ch-0001", Order: 1, Title: "T", File: "chapters/ch-0001.md"}, nil)
+	_, err := LoadChapterLegacy(dir, TOCEntry{ID: "ch-0001", Order: 1, Title: "T", File: "chapters/ch-0001.md"}, nil)
 	if err == nil {
 		t.Fatal("expected error for citable block without paragraph identifier")
+	}
+}
+
+func TestLoadChapterReadsLegacyMarkers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "chapters"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "# T\n\n<!-- story:paragraph id=\"p-01ABCDEFGHJKMNPQRSTVWXYZ01\" -->\nLegacy text.\n"
+	if err := os.WriteFile(filepath.Join(dir, "chapters", "ch-0001.md"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadChapterLegacy(dir, TOCEntry{ID: "ch-0001", Order: 1, Title: "T", File: "chapters/ch-0001.md"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Blocks) != 1 || got.Blocks[0].ParagraphID != "p-01ABCDEFGHJKMNPQRSTVWXYZ01" {
+		t.Fatalf("legacy IDs were not recovered: %+v", got.Blocks)
 	}
 }

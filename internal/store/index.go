@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 )
 
@@ -79,18 +80,41 @@ func Rebuild(p *project.Project) (retErr error) {
 			return err
 		}
 	} else {
-		toc, err := manuscript.LoadTOC(tocPath)
-		if err != nil {
-			return err
+		var chapters []*manuscript.Chapter
+		loadLegacy := p.Config.Version < 2
+		if p.Config.Version >= 2 {
+			repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+			if err != nil {
+				return fmt.Errorf("rebuild index: open durable manuscript storage: %w", err)
+			}
+			chapters, err = repo.CurrentChapters()
+			closeErr := repo.Close()
+			if err != nil {
+				return fmt.Errorf("rebuild index: read durable manuscript snapshot: %w", err)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("rebuild index: close durable manuscript storage: %w", closeErr)
+			}
+			// A v0.1 fixture or an unmigrated project can still have marker-based
+			// Markdown with no durable baseline. Read it through the legacy path;
+			// clean Markdown without durable identities remains intentionally
+			// non-indexable rather than minting replacement IDs.
+			loadLegacy = len(chapters) == 0
 		}
-		markers := p.Config.Manuscript.SceneBreakMarkers
-		chapters := make([]*manuscript.Chapter, 0, len(toc.Chapters))
-		for _, entry := range toc.Chapters {
-			ch, err := manuscript.LoadChapter(p.Path(project.ManuscriptDir), entry, markers)
+		if loadLegacy {
+			toc, err := manuscript.LoadTOC(tocPath)
 			if err != nil {
 				return err
 			}
-			chapters = append(chapters, ch)
+			markers := p.Config.Manuscript.SceneBreakMarkers
+			chapters = make([]*manuscript.Chapter, 0, len(toc.Chapters))
+			for _, entry := range toc.Chapters {
+				ch, err := manuscript.LoadChapterLegacy(p.Path(project.ManuscriptDir), entry, markers)
+				if err != nil {
+					return err
+				}
+				chapters = append(chapters, ch)
+			}
 		}
 		if err := s.IndexProject(p); err != nil {
 			return err

@@ -336,8 +336,8 @@ func TestImportConflictWithoutReplace(t *testing.T) {
 	if _, err := Run(p, "testdata/ordered", Options{}); !errors.Is(err, ErrManuscriptConflict) {
 		t.Fatalf("err = %v, want ErrManuscriptConflict", err)
 	}
-	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err != nil {
-		t.Fatalf("replace import: %v", err)
+	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err == nil || !strings.Contains(err.Error(), "sync/reconciliation") {
+		t.Fatalf("v0.2 replacement error = %v, want explicit sync/reconciliation guidance", err)
 	}
 }
 
@@ -380,8 +380,8 @@ func TestReplaceClearsStaleDerivedModelFiles(t *testing.T) {
 		t.Fatalf("write extra model file: %v", err)
 	}
 
-	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err != nil {
-		t.Fatalf("replace import with stale model files: %v", err)
+	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err == nil || !strings.Contains(err.Error(), "sync/reconciliation") {
+		t.Fatalf("v0.2 replacement error = %v, want explicit sync/reconciliation guidance", err)
 	}
 
 	for _, name := range modelFiles {
@@ -389,8 +389,8 @@ func TestReplaceClearsStaleDerivedModelFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		if len(data) != 0 {
-			t.Errorf("%s was not cleared: %q", name, data)
+		if len(data) == 0 {
+			t.Errorf("%s was unexpectedly cleared before explicit reconciliation", name)
 		}
 	}
 	if data, err := os.ReadFile(extraPath); err != nil {
@@ -420,19 +420,16 @@ func TestCommitCanonicalManuscriptValidationFailurePreservesLiveFiles(t *testing
 		ID:        "ch-0001",
 		Order:     1,
 		Title:     "Invalid",
-		File:      "chapters/ch-0001.md",
+		File:      "../invalid.md",
 		SourceKey: "bad.md",
-		Blocks: []manuscript.Block{{
-			Type: manuscript.BlockParagraph,
-			Text: "This paragraph has no identifier.",
-		}},
+		Blocks:    []manuscript.Block{{Type: manuscript.BlockParagraph, ParagraphID: "p-test", Text: "Invalid path."}},
 	}}
 	err := commitCanonicalManuscript(p, "import-test-validation", badChapters, true)
 	if err == nil {
 		t.Fatal("expected staged validation failure")
 	}
-	if !strings.Contains(err.Error(), "paragraph identifier") {
-		t.Fatalf("error = %v, want paragraph identifier validation", err)
+	if !strings.Contains(err.Error(), "invalid chapter file path") {
+		t.Fatalf("error = %v, want canonical path validation", err)
 	}
 	if got := readFileString(t, tocPath); got != originalTOC {
 		t.Error("toc changed after failed staged commit")
@@ -572,20 +569,23 @@ func readFileString(t *testing.T, path string) string {
 // chapter order.
 func paragraphIDs(t *testing.T, p *project.Project) []string {
 	t.Helper()
-	toc, err := manuscript.LoadTOC(p.Path(project.TOCPath))
+	s, err := store.Open(p.Path(project.IndexPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	chapters, err := s.AllChapters()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []string
-	for _, entry := range toc.Chapters {
-		ch, err := manuscript.LoadChapter(p.Path(project.ManuscriptDir), entry, p.Config.Manuscript.SceneBreakMarkers)
+	for _, chapter := range chapters {
+		paragraphs, err := s.ParagraphsByChapter(chapter.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, b := range ch.Blocks {
-			if b.ParagraphID != "" {
-				out = append(out, b.ParagraphID)
-			}
+		for _, paragraph := range paragraphs {
+			out = append(out, paragraph.ID)
 		}
 	}
 	return out

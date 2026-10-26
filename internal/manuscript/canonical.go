@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-// paragraphMarker is the canonical paragraph identifier comment format.
+// paragraphMarkerFmt is the legacy paragraph identifier comment format.
+// New canonical Markdown is intentionally clean: durable storage owns IDs.
 const paragraphMarkerFmt = "<!-- story:paragraph id=%q -->"
 
 var paragraphMarkerRe = regexp.MustCompile(`^<!-- story:paragraph id="(p-[0-9A-HJKMNP-TV-Z]+)" -->$`)
@@ -27,9 +28,6 @@ func Render(ch *Chapter) string {
 	for i := range ch.Blocks {
 		blk := &ch.Blocks[i]
 		writeLine("")
-		if blk.Type.Citable() {
-			writeLine(fmt.Sprintf(paragraphMarkerFmt, blk.ParagraphID))
-		}
 		blk.LineStart = line
 		for _, l := range strings.Split(blk.Text, "\n") {
 			writeLine(l)
@@ -60,10 +58,22 @@ func WriteChapter(dir string, ch *Chapter) error {
 	return nil
 }
 
-// LoadChapter parses a canonical chapter file back into blocks, restoring
-// paragraph identifiers and line ranges. manuscriptDir is the manuscript/
-// directory; entry describes the chapter in the canonical TOC.
+// LoadChapter parses clean or legacy-marker canonical Markdown. Clean files
+// leave ParagraphID empty because the durable manuscript repository owns
+// identities. Legacy marker comments are accepted so existing projects remain
+// readable during migration.
 func LoadChapter(manuscriptDir string, entry TOCEntry, sceneBreakMarkers []string) (*Chapter, error) {
+	return loadChapter(manuscriptDir, entry, sceneBreakMarkers, false)
+}
+
+// LoadChapterLegacy reads a v0.1 marker-based canonical chapter. It is for
+// migration and compatibility callers that need the embedded historical IDs;
+// new v0.2 canonical Markdown must use LoadChapter plus durable identities.
+func LoadChapterLegacy(manuscriptDir string, entry TOCEntry, sceneBreakMarkers []string) (*Chapter, error) {
+	return loadChapter(manuscriptDir, entry, sceneBreakMarkers, true)
+}
+
+func loadChapter(manuscriptDir string, entry TOCEntry, sceneBreakMarkers []string, requireIDs bool) (*Chapter, error) {
 	path := filepath.Join(manuscriptDir, filepath.FromSlash(entry.File))
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -126,7 +136,7 @@ func LoadChapter(manuscriptDir string, entry TOCEntry, sceneBreakMarkers []strin
 	flush(len(lines))
 
 	for _, blk := range ch.Blocks {
-		if blk.Type.Citable() && blk.ParagraphID == "" {
+		if requireIDs && blk.Type.Citable() && blk.ParagraphID == "" {
 			return nil, fmt.Errorf("load chapter %s: %s: citable block at line %d has no paragraph identifier", entry.ID, path, blk.LineStart)
 		}
 	}

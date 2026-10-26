@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
 )
@@ -1029,6 +1030,7 @@ func newProjectWithChapter(t *testing.T) (*project.Project, string, string, stri
 	if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {
 		t.Fatalf("SaveTOC: %v", err)
 	}
+	persistDurableBaseline(t, p, []*manuscript.Chapter{ch})
 	return p, p1, p2, p3
 }
 
@@ -1074,6 +1076,7 @@ func newProjectWithTwoChapters(t *testing.T) (*project.Project, string, string) 
 	if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {
 		t.Fatalf("SaveTOC: %v", err)
 	}
+	persistDurableBaseline(t, p, chapters)
 	return p, "p-0001", "p-0002"
 }
 
@@ -1106,7 +1109,20 @@ func newProjectWithEmptyChapter(t *testing.T) *project.Project {
 	if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {
 		t.Fatalf("SaveTOC: %v", err)
 	}
+	persistDurableBaseline(t, p, []*manuscript.Chapter{ch})
 	return p
+}
+
+func persistDurableBaseline(t *testing.T, p *project.Project, chapters []*manuscript.Chapter) {
+	t.Helper()
+	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatalf("open durable repository: %v", err)
+	}
+	defer repo.Close()
+	if err := repo.StoreBaseline(chapters); err != nil {
+		t.Fatalf("store durable baseline: %v", err)
+	}
 }
 
 func writeEntitiesJSONL(t *testing.T, p *project.Project, records []any) {

@@ -24,7 +24,7 @@ import (
 const (
 	// CurrentSchemaVersion is the newest durable manuscript schema understood
 	// by this build.
-	CurrentSchemaVersion = 2
+	CurrentSchemaVersion = 3
 	defaultStorageFormat = "story-durable-v1"
 )
 
@@ -725,4 +725,7 @@ CREATE TABLE task_submissions (
     PRIMARY KEY (task_id, submission_signature)
 );
 `,
+}, {
+	version: 3,
+	up:      `ALTER TABLE block_occurrences ADD COLUMN text TEXT NOT NULL DEFAULT '';`,
 }}
