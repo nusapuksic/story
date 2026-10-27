@@ -104,9 +104,6 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 	if tocExists && !opts.Replace && !opts.DryRun {
 		return nil, fmt.Errorf("import md %s: %w", sourcePath, ErrManuscriptConflict)
 	}
-	if tocExists && opts.Replace && p.Config.Version >= 2 {
-		return nil, fmt.Errorf("import md %s: v0.2 replacement imports require explicit story sync/reconciliation; the existing durable paragraph history was not changed", sourcePath)
-	}
 
 	info, err := os.Stat(sourcePath)
 	if err != nil {
@@ -137,6 +134,29 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 		Status:     "completed",
 	}
 
+	if opts.Replace && p.Config.Version >= 2 {
+		if _, err := replaceV2(p, runID, prep, opts.DryRun); err != nil {
+			return res, err
+		}
+		if opts.DryRun {
+			report.Status = "dry-run"
+			if err := writeImportRecord(p, runID, report, res.Warnings); err != nil {
+				return nil, err
+			}
+			return res, nil
+		}
+		if err := preserveOriginals(p, runID, prep.Preserve); err != nil {
+			return nil, err
+		}
+		if err := updateTitle(p, opts, prep); err != nil {
+			return nil, err
+		}
+		if err := writeImportRecord(p, runID, report, res.Warnings); err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+
 	if opts.DryRun {
 		report.Status = "dry-run"
 		if err := writeImportRecord(p, runID, report, res.Warnings); err != nil {
@@ -146,14 +166,8 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 	}
 
 	// Preserve the original source files.
-	originalDir := p.Path(filepath.Join(project.SourceOriginalDir, runID))
-	if err := os.MkdirAll(originalDir, 0o755); err != nil {
-		return nil, fmt.Errorf("preserve source: %w", err)
-	}
-	for _, src := range prep.Preserve {
-		if err := copyFile(src.Source, filepath.Join(originalDir, src.Name)); err != nil {
-			return nil, fmt.Errorf("preserve source %s: %w", src.Source, err)
-		}
+	if err := preserveOriginals(p, runID, prep.Preserve); err != nil {
+		return nil, err
 	}
 
 	if err := commitCanonicalManuscript(p, runID, prep.Chapters, opts.Replace); err != nil {
@@ -179,15 +193,8 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 	}
 
 	// Update the project title when the source provides one.
-	newTitle := opts.Title
-	if newTitle == "" {
-		newTitle = prep.ManifestTitle
-	}
-	if newTitle != "" && newTitle != p.Config.Title {
-		p.Config.Title = newTitle
-		if err := config.Save(p.Dir, p.Config); err != nil {
-			return nil, err
-		}
+	if err := updateTitle(p, opts, prep); err != nil {
+		return nil, err
 	}
 
 	if err := writeImportRecord(p, runID, report, res.Warnings); err != nil {
@@ -215,6 +222,33 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 		return nil, err
 	}
 	return res, nil
+}
+
+func preserveOriginals(p *project.Project, runID string, files []preserveFile) error {
+	originalDir := p.Path(filepath.Join(project.SourceOriginalDir, runID))
+	if err := os.MkdirAll(originalDir, 0o755); err != nil {
+		return fmt.Errorf("preserve source: %w", err)
+	}
+	for _, src := range files {
+		if err := copyFile(src.Source, filepath.Join(originalDir, src.Name)); err != nil {
+			return fmt.Errorf("preserve source %s: %w", src.Source, err)
+		}
+	}
+	return nil
+}
+
+func updateTitle(p *project.Project, opts Options, prep *preparedImport) error {
+	newTitle := opts.Title
+	if newTitle == "" {
+		newTitle = prep.ManifestTitle
+	}
+	if newTitle != "" && newTitle != p.Config.Title {
+		p.Config.Title = newTitle
+		if err := config.Save(p.Dir, p.Config); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func prepareFolderImport(

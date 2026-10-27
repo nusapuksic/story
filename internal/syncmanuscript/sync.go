@@ -65,6 +65,14 @@ func BuildPlan(p *project.Project) (*Plan, error) {
 		}
 		incoming = append(incoming, ch)
 	}
+	return BuildPlanForChapters(p, incoming)
+}
+
+// BuildPlanForChapters applies the same conservative matcher to parsed source
+// supplied by an importer. Paragraph IDs in the supplied values are ignored:
+// only the durable snapshot may preserve an identity.
+func BuildPlanForChapters(p *project.Project, incoming []*manuscript.Chapter) (*Plan, error) {
+	incoming = cloneWithoutParagraphIDs(incoming)
 	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
 	if err != nil {
 		return nil, err
@@ -118,6 +126,10 @@ func BuildPlan(p *project.Project) (*Plan, error) {
 	}
 	return plan, nil
 }
+
+// Chapters returns the reconciled clean manuscript that is safe to stage for
+// publication after a successful plan.
+func (p *Plan) Chapters() []*manuscript.Chapter { return cloneChapters(p.chapters) }
 
 // Commit persists an already inspected plan. It rejects conflicted plans;
 // callers must rebuild after the files change, rather than applying a stale
@@ -250,4 +262,27 @@ func sourceSignature(chapters []*manuscript.Chapter) string {
 	b, _ := json.Marshal(data)
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func cloneWithoutParagraphIDs(chapters []*manuscript.Chapter) []*manuscript.Chapter {
+	cloned := cloneChapters(chapters)
+	for _, chapter := range cloned {
+		for i := range chapter.Blocks {
+			chapter.Blocks[i].ParagraphID = ""
+		}
+	}
+	return cloned
+}
+
+func cloneChapters(chapters []*manuscript.Chapter) []*manuscript.Chapter {
+	cloned := make([]*manuscript.Chapter, 0, len(chapters))
+	for _, chapter := range chapters {
+		if chapter == nil {
+			continue
+		}
+		value := *chapter
+		value.Blocks = append([]manuscript.Block(nil), chapter.Blocks...)
+		cloned = append(cloned, &value)
+	}
+	return cloned
 }

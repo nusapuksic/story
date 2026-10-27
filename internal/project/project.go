@@ -11,6 +11,7 @@ import (
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/prompts"
+	"github.com/nusapuksic/story/internal/recovery"
 )
 
 // Sentinel errors mapped to CLI exit codes by the command layer.
@@ -168,6 +169,9 @@ func OpenInspect(dir string) (*Project, error) {
 	cfg, err := config.Load(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w: %v", dir, ErrInvalidProject, err)
+	}
+	if err := recovery.Check(dir); err != nil {
+		return nil, fmt.Errorf("open %s: %w", dir, err)
 	}
 	return &Project{Dir: dir, Config: cfg}, nil
 }

@@ -336,12 +336,17 @@ func TestImportConflictWithoutReplace(t *testing.T) {
 	if _, err := Run(p, "testdata/ordered", Options{}); !errors.Is(err, ErrManuscriptConflict) {
 		t.Fatalf("err = %v, want ErrManuscriptConflict", err)
 	}
-	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err == nil || !strings.Contains(err.Error(), "sync/reconciliation") {
-		t.Fatalf("v0.2 replacement error = %v, want explicit sync/reconciliation guidance", err)
+	before := paragraphIDs(t, p)
+	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err != nil {
+		t.Fatalf("v0.2 replacement import: %v", err)
+	}
+	after := paragraphIDs(t, p)
+	if strings.Join(before, ",") != strings.Join(after, ",") {
+		t.Fatalf("unchanged replacement remapped paragraph IDs: before=%v after=%v", before, after)
 	}
 }
 
-func TestReplaceClearsStaleDerivedModelFiles(t *testing.T) {
+func TestReplacePreservesStaleDerivedModelFiles(t *testing.T) {
 	p := newTestProject(t)
 	if _, err := Run(p, "testdata/ordered", Options{}); err != nil {
 		t.Fatal(err)
@@ -380,8 +385,8 @@ func TestReplaceClearsStaleDerivedModelFiles(t *testing.T) {
 		t.Fatalf("write extra model file: %v", err)
 	}
 
-	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err == nil || !strings.Contains(err.Error(), "sync/reconciliation") {
-		t.Fatalf("v0.2 replacement error = %v, want explicit sync/reconciliation guidance", err)
+	if _, err := Run(p, "testdata/ordered", Options{Replace: true}); err != nil {
+		t.Fatalf("v0.2 replacement import: %v", err)
 	}
 
 	for _, name := range modelFiles {
@@ -390,7 +395,7 @@ func TestReplaceClearsStaleDerivedModelFiles(t *testing.T) {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		if len(data) == 0 {
-			t.Errorf("%s was unexpectedly cleared before explicit reconciliation", name)
+			t.Errorf("%s was unexpectedly cleared by replacement reconciliation", name)
 		}
 	}
 	if data, err := os.ReadFile(extraPath); err != nil {
