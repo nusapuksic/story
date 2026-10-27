@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,18 +77,48 @@ func TestRunMigratesLegacyMarkersWithoutChangingOtherBytes(t *testing.T) {
 	if _, err := os.Stat(p.Path(filepath.Join(project.ImportRecordsDir, entries[0].Name(), "migration-backup", "story.toml"))); err != nil {
 		t.Fatalf("migration backup config: %v", err)
 	}
+	backup := p.Path(filepath.Join(project.ImportRecordsDir, entries[0].Name(), "migration-backup"))
+	if err := verifyBackup(backup); err != nil {
+		t.Fatalf("verified migration backup: %v", err)
+	}
+	reportPath := p.Path(filepath.Join(project.ImportRecordsDir, entries[0].Name(), "migration-report.json"))
+	data, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("migration report: %v", err)
+	}
+	var report struct {
+		BackupVerified bool    `json:"backup_verified"`
+		Preview        Preview `json:"migration"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.BackupVerified || len(report.Preview.Mappings) != 2 || report.Preview.Mappings[0].SourcePath != "chapters/ch-0001.md" {
+		t.Fatalf("migration report = %#v", report)
+	}
 	if again, err := Run(opened, false); err != nil || again.NeedsMigration {
 		t.Fatalf("repeat migration = %#v, %v", again, err)
 	}
 }
 
-func TestInspectRejectsDuplicateLegacyParagraphID(t *testing.T) {
+func TestInspectReportsDuplicateLegacyParagraphIDAndRequiresExplicitResolution(t *testing.T) {
 	p := legacyFixture(t, markerA, markerA)
-	if _, _, err := Inspect(p); err == nil || !strings.Contains(err.Error(), "duplicate paragraph") {
-		t.Fatalf("Inspect error = %v", err)
+	preview, _, err := Inspect(p)
+	if err != nil || len(preview.Conflicts) != 1 || preview.Conflicts[0].Key != "ch-0001/2" {
+		t.Fatalf("Inspect = %#v, %v", preview, err)
+	}
+	if _, err := Run(p, false); err == nil || !strings.Contains(err.Error(), "ambiguity") {
+		t.Fatalf("Run error = %v", err)
 	}
 	if _, err := os.Stat(p.Path(project.StoryDBPath)); !os.IsNotExist(err) {
 		t.Fatalf("inspection created durable DB: %v", err)
+	}
+	preview, err = RunWithResolutions(p, false, []Resolution{{ChapterID: "ch-0001", BlockOrdinal: 2, Action: "assign_new_id"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Mappings) != 2 || preview.Mappings[1].ParagraphID == markerA || preview.Mappings[1].Resolution != "assign_new_id" {
+		t.Fatalf("resolved mapping = %#v", preview.Mappings)
 	}
 }
 

@@ -1,5 +1,65 @@
 # story
 
+Story is a local-first Go workspace for fiction manuscripts. In the v0.2
+foundation, it owns durable manuscript identity, recovery, evidence, and
+explicit host-agent tasks; your host agent owns reasoning and model access.
+Story does not configure or contact model servers.
+
+The normative contract is [docs/cli-spec.md](docs/cli-spec.md). Upgrade
+guidance is in [docs/v0.2-migration.md](docs/v0.2-migration.md). The packaged
+agent workflow is [integrations/agent/skills/story-analysis](integrations/agent/skills/story-analysis/SKILL.md).
+
+## v0.2 quick start
+
+```powershell
+story init C:\story-projects\my-novel --title "My Novel"
+story --project C:\story-projects\my-novel import md C:\drafts\my-novel.md
+story --project C:\story-projects\my-novel doctor
+story --project C:\story-projects\my-novel context "Who knows about the letter?" --json
+```
+
+Canonical prose lives in clean Markdown under `manuscript/`; root-level
+`story.sqlite` is durable canonical state and must not be deleted or edited by
+hand. `.story/index.sqlite` is a rebuildable projection. After editing
+Markdown, inspect and apply identity reconciliation explicitly:
+
+```powershell
+story --project C:\story-projects\my-novel sync --dry-run
+story --project C:\story-projects\my-novel sync
+```
+
+For host-agent work, have the agent retrieve evidence, reason in its own
+conversation, then submit the bounded result:
+
+```powershell
+story --project C:\story-projects\my-novel compile --plan --goal scene-analysis --chapter ch-0001
+story --project C:\story-projects\my-novel compile --goal scene-analysis --chapter ch-0001
+story --project C:\story-projects\my-novel tasks next <run-id> --json
+story --project C:\story-projects\my-novel tasks submit <task-id> --file result.json
+```
+
+Before migration or material edits, create an operational backup. Portable
+export is documented interchange, not the sole rollback mechanism:
+
+```powershell
+story --project C:\story-projects\my-novel backup C:\story-backups\my-novel
+story --project C:\story-projects\my-novel export C:\story-exports\my-novel
+story export verify C:\story-exports\my-novel
+story export restore C:\story-exports\my-novel --into C:\story-projects\restored-copy
+```
+
+`story ask` is retired in v0.2; use `story context` with the host agent. Full
+candidate publication/selection, author-context data, and MCP transport are
+future work.
+
+---
+
+## Historical v0.1 README appendix (non-normative)
+
+The material below is retained for legacy projects only. Its provider,
+Ollaya, `env.toml`, inline-marker, and embedded `ask` instructions do not apply
+to v0.2 projects.
+
 > **v0.2 transition preview.** The provider/Ollaya instructions below describe
 > the historical v0.1 engine. New v0.2 projects are provider-free: Story does
 > not contact a model server or read `env.toml`. Use your host agent with

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -181,19 +182,69 @@ func rollbackMigration(projectDir string, journal Journal) error {
 	manuscriptDir := filepath.Join(projectDir, "manuscript")
 	_ = os.RemoveAll(filepath.Join(manuscriptDir, "chapters"))
 	_ = os.Remove(filepath.Join(manuscriptDir, "toc.toml"))
-	if err := restoreIfExists(filepath.Join(backup, "manuscript", "chapters"), filepath.Join(manuscriptDir, "chapters")); err != nil {
+	// A migration backup is a documented rollback artifact, not a one-shot
+	// transaction scratch area. Copy it back so a crash recovery does not
+	// consume the only verified pre-migration snapshot.
+	if err := restoreCopyIfExists(filepath.Join(backup, "manuscript", "chapters"), filepath.Join(manuscriptDir, "chapters")); err != nil {
 		return err
 	}
-	if err := restoreIfExists(filepath.Join(backup, "manuscript", "toc.toml"), filepath.Join(manuscriptDir, "toc.toml")); err != nil {
+	if err := restoreCopyIfExists(filepath.Join(backup, "manuscript", "toc.toml"), filepath.Join(manuscriptDir, "toc.toml")); err != nil {
 		return err
 	}
 	if err := os.Remove(filepath.Join(projectDir, "story.sqlite")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := restoreIfExists(filepath.Join(backup, "story.sqlite"), filepath.Join(projectDir, "story.sqlite")); err != nil {
+	if err := restoreCopyIfExists(filepath.Join(backup, "story.sqlite"), filepath.Join(projectDir, "story.sqlite")); err != nil {
 		return err
 	}
-	return restoreIfExists(filepath.Join(backup, "story.toml"), filepath.Join(projectDir, "story.toml"))
+	return restoreCopyIfExists(filepath.Join(backup, "story.toml"), filepath.Join(projectDir, "story.toml"))
+}
+
+func restoreCopyIfExists(source, destination string) error {
+	info, err := os.Stat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(source, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(destination, rel)
+			if entry.IsDir() {
+				return os.MkdirAll(target, 0o755)
+			}
+			return copyFile(path, target)
+		})
+	}
+	return copyFile(source, destination)
+}
+
+func copyFile(source, destination string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func restoreIfExists(source, destination string) error {

@@ -99,6 +99,7 @@ func newRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newInitCmd(),
+		newBackupCmd(),
 		newRecoverCmd(),
 		newMigrateCmd(),
 		newImportCmd(),
@@ -113,6 +114,7 @@ func newRootCmd() *cobra.Command {
 		newReviewCmd(),
 		newSearchCmd(),
 		newContextCmd(),
+		newExportCmd(),
 		newRetiredAskCmd(),
 	)
 	return root

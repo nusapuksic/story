@@ -1,11 +1,153 @@
 Story CLI Specification
 
-Version: 0.1
-Status: Implementation draft
+Version: 0.2 foundation
+Status: normative implementation contract
 Implementation language: Go
-Primary purpose: Compile a novel manuscript into a local, layered, source-addressable story model that can be queried using a configured local or remote LLM.
+Primary purpose: Maintain a durable, local manuscript workspace and expose bounded evidence and explicit host-agent tasks without running inference.
 
-⸻
+## v0.2 normative contract
+
+This section supersedes the v0.1 material below. The remainder is retained
+only as a historical design appendix for legacy-project migration; it does not
+specify v0.2 commands, configuration, storage, or runtime behavior.
+
+### Purpose and inference boundary
+
+Story owns project storage, persistent identifiers, source reconciliation,
+evidence retrieval, validation, recovery, and task state. A host agent owns
+reasoning and its model access. Story does not select a model, read model
+credentials, contact an inference endpoint (including localhost), start a
+model server, or invoke host-model sampling.
+
+The foundation includes clean Markdown import, durable paragraph/source
+history, explicit sync, v0.1 migration, recovery, backup, portable
+export/verification/restore, bounded manuscript evidence, and sequential
+host-agent task issuance. Author-context journals, candidate alternatives and
+selection, dependency-aware result publication, and MCP transport are follow-up
+work and are not available merely because an integration skill mentions them.
+
+### Authority and layout
+
+Markdown is authoritative for current prose. Story assigns durable paragraph
+identities in root-level `story.sqlite`; canonical Markdown must not contain
+`story:paragraph` comments or other generated identity markers. The durable
+repository retains paragraph revisions, source bytes, and source occurrences.
+
+`story.sqlite` is canonical and must travel with the project. Do not edit or
+delete it manually. `.story/index.sqlite` is a derived search/projection cache
+and may be rebuilt. Existing generated `model/` artifacts and review journals
+retain their legacy authority until a later format version changes that rule.
+
+An initialized project contains `story.toml`, `story.sqlite`,
+`manuscript/toc.toml`, clean files under `manuscript/chapters/`, imported
+sources where applicable, generated `model/` data, review data, and a
+rebuildable `.story/index.sqlite` projection. All mutations serialize project
+access. Opening or querying a project never silently reconciles Markdown.
+
+### Initialization, import, synchronization, and recovery
+
+`story init <directory> --title <title>` creates a provider-free project and
+durable database. It does not read `env.toml` or create provider defaults.
+`story doctor` checks project state without probing model services.
+
+`story import md <source>` imports a Markdown file or ordered directory,
+preserving deterministic chapter order and recording clean canonical Markdown,
+source bytes, paragraphs, revisions, and mappings durably. Replacement imports
+are journaled. Run `story recover` before further mutation when an interruption
+leaves a recovery journal.
+
+After editing `manuscript/`, use `story sync --dry-run` and then `story sync`.
+The operation records unambiguous insertions, deletions, revisions, and moves
+and rebuilds the derived projection. An ambiguous relationship is an error;
+Story does not guess an identity change. Supply the explicit resolution the
+command requests and rerun.
+
+### Migration
+
+Use `story migrate --dry-run` before converting a v0.1 project. It reports
+whether migration is required, source/paragraph and marker counts, mappings,
+and any ambiguous relationships. `story migrate` holds the project lock,
+creates and verifies a pre-migration backup, removes only recognized marker
+lines, preserves existing model/review history, creates durable records, and
+writes a durable migration report including mappings and backup location. It
+stops rather than partially rewrites a project when safe mapping cannot be
+established. A v0.1 executable must never be pointed at a migrated project;
+restore the verified pre-migration backup to roll back.
+
+For duplicate legacy paragraph IDs, the preview emits a stable
+`chapter-id/citable-block-ordinal` conflict key. Pass a JSON
+`--resolutions` file whose entries specify that chapter, block ordinal, and
+the sole supported action, `assign_new_id`. Story assigns the replacement ID;
+the resolution file never controls persistent identifiers.
+
+### Backup and portable interchange
+
+`story backup <directory>` creates an operational backup while holding the
+project mutation lock. Use it before upgrades and material edits.
+
+```
+story export <directory>
+story export verify <directory>
+story export restore <directory> --into <new-empty-project>
+```
+
+Portable export has a versioned `manifest.json`, canonical Markdown/config/TOC,
+stable JSONL durable records, exact historical source bytes, and canonical
+model/review files when present. The manifest carries format/storage versions,
+hashes, and record counts. Verification checks versions, hashes, counts, and
+references. Restore refuses a nonempty destination, preserves durable
+identities/history and issued tasks, creates a fresh durable repository, and
+rebuilds the derived projection. It never merges projects. The disposable index
+and diagnostic transcripts are excluded by default. Export is documented
+interchange; operational backup remains the recovery mechanism. The exact
+layout and reference rules are in [project-export-format.md](project-export-format.md).
+
+### Evidence and explicit host-agent tasks
+
+`story context <query> [--chapter <id>] [--max-evidence <n>]` returns bounded
+manuscript evidence only. It never answers, summarizes, infers absence from an
+empty response, or contacts a model. JSON output identifies the project,
+requested/searched scope, returned counts, and truncation limits. Clients must
+not represent a truncated search as complete.
+
+```
+story compile --plan --goal <goal> [--chapter <id>]
+story compile --goal <goal> [--chapter <id>]
+story compile --resume <run-id>
+story tasks next <run-id>
+story tasks submit <task-id> --file <result.json>
+story tasks status <run-id>
+story tasks cancel <run-id>
+```
+
+Supported goals are `scene-analysis`, `chapter-summary`, `book-summary`,
+`character-map`, `role-analysis`, and `semantic-review`. Plain `compile` lists
+them; `--plan` does not mutate. Repeated matching requests reuse their run, and
+at most one task per run is issued. Story has no workers, timers, leases,
+background queues, or parallel task execution.
+
+The host retrieves evidence and submits JSON. The foundation validates a
+generic outcome and paragraph citations, preserves idempotent retries, and
+records task state. It does not yet publish candidates to `model/`, resolve
+dependencies, select alternatives, or provide author-context semantics. Invalid
+submissions leave the task available for correction. `story ask` is retired;
+use evidence with the host agent instead.
+
+### Compatibility and non-goals
+
+Legacy provider/Ollaya configuration is historical provenance only. It is not
+required or activated for v0.2. The v0.2 foundation deliberately excludes
+embedded OpenAI-compatible providers, Ollaya, model health checks, public/hosted
+MCP, autonomous scheduling, author-context storage, candidate selection,
+collaboration, and automatic export synchronization.
+
+---
+
+## Historical v0.1 appendix (non-normative)
+
+The following text is retained to explain legacy records. Provider, Ollaya,
+inline-marker, and v0.1 configuration requirements below must not be applied to
+v0.2 projects.
 
 1. Purpose
 
