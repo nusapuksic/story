@@ -14,6 +14,24 @@ const paragraphMarkerFmt = "<!-- story:paragraph id=%q -->"
 
 var paragraphMarkerRe = regexp.MustCompile(`^<!-- story:paragraph id="(p-[0-9A-HJKMNP-TV-Z]+)" -->$`)
 
+// StripLegacyParagraphMarkers removes only complete, recognized Story marker
+// lines. It preserves every other byte, including line-ending style and
+// unrelated comments, so it is safe for legacy migration staging.
+func StripLegacyParagraphMarkers(data []byte) ([]byte, int) {
+	lines := strings.SplitAfter(string(data), "\n")
+	var out strings.Builder
+	removed := 0
+	for _, line := range lines {
+		bare := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if paragraphMarkerRe.MatchString(bare) {
+			removed++
+			continue
+		}
+		out.WriteString(line)
+	}
+	return []byte(out.String()), removed
+}
+
 // Render produces the canonical Markdown text of a chapter and records the
 // 1-based line range of each block's text in the rendered file.
 func Render(ch *Chapter) string {
@@ -113,6 +131,7 @@ func loadChapter(manuscriptDir string, entry TOCEntry, sceneBreakMarkers []strin
 	}
 	for i, line := range lines {
 		n := i + 1
+		line = strings.TrimSuffix(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			flush(n - 1)
 			continue

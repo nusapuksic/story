@@ -41,7 +41,7 @@ func Write(projectDir string, journal Journal) error {
 	if journal.Version == 0 {
 		journal.Version = 1
 	}
-	if journal.Kind != "import-replacement" || journal.RunID == "" || !validState(journal.State) || !validRelative(journal.StageDir) || !validRelative(journal.BackupDir) {
+	if !validKind(journal.Kind) || journal.RunID == "" || !validState(journal.State) || !validRelative(journal.StageDir) || !validRelative(journal.BackupDir) {
 		return errors.New("write recovery journal: invalid journal")
 	}
 	path := Path(projectDir, journal.RunID)
@@ -84,7 +84,7 @@ func Check(projectDir string) error {
 	}
 	for _, journal := range journals {
 		if journal.State != StateComplete && journal.State != StateRolledBack {
-			return fmt.Errorf("%w: replacement import %s is %s; run story recover", ErrRecoveryRequired, journal.RunID, journal.State)
+			return fmt.Errorf("%w: %s %s is %s; run story recover", ErrRecoveryRequired, journal.Kind, journal.RunID, journal.State)
 		}
 	}
 	return nil
@@ -152,7 +152,7 @@ func journals(projectDir string) ([]Journal, error) {
 		if err := json.Unmarshal(data, &journal); err != nil {
 			return nil, fmt.Errorf("read recovery journal %s: %w", entry.Name(), err)
 		}
-		if journal.RunID != entry.Name() || journal.Version != 1 || journal.Kind != "import-replacement" || !validState(journal.State) || !validRelative(journal.StageDir) || !validRelative(journal.BackupDir) {
+		if journal.RunID != entry.Name() || journal.Version != 1 || !validKind(journal.Kind) || !validState(journal.State) || !validRelative(journal.StageDir) || !validRelative(journal.BackupDir) {
 			return nil, fmt.Errorf("read recovery journal %s: invalid journal", entry.Name())
 		}
 		result = append(result, journal)
@@ -162,6 +162,9 @@ func journals(projectDir string) ([]Journal, error) {
 }
 
 func rollbackFiles(projectDir string, journal Journal) error {
+	if journal.Kind == "legacy-migration" {
+		return rollbackMigration(projectDir, journal)
+	}
 	chapters := filepath.Join(projectDir, "manuscript", "chapters")
 	toc := filepath.Join(projectDir, "manuscript", "toc.toml")
 	backup := filepath.Join(projectDir, filepath.FromSlash(journal.BackupDir))
@@ -171,6 +174,26 @@ func rollbackFiles(projectDir string, journal Journal) error {
 		return err
 	}
 	return restoreIfExists(filepath.Join(backup, "toc.toml"), toc)
+}
+
+func rollbackMigration(projectDir string, journal Journal) error {
+	backup := filepath.Join(projectDir, filepath.FromSlash(journal.BackupDir))
+	manuscriptDir := filepath.Join(projectDir, "manuscript")
+	_ = os.RemoveAll(filepath.Join(manuscriptDir, "chapters"))
+	_ = os.Remove(filepath.Join(manuscriptDir, "toc.toml"))
+	if err := restoreIfExists(filepath.Join(backup, "manuscript", "chapters"), filepath.Join(manuscriptDir, "chapters")); err != nil {
+		return err
+	}
+	if err := restoreIfExists(filepath.Join(backup, "manuscript", "toc.toml"), filepath.Join(manuscriptDir, "toc.toml")); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(projectDir, "story.sqlite")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := restoreIfExists(filepath.Join(backup, "story.sqlite"), filepath.Join(projectDir, "story.sqlite")); err != nil {
+		return err
+	}
+	return restoreIfExists(filepath.Join(backup, "story.toml"), filepath.Join(projectDir, "story.toml"))
 }
 
 func restoreIfExists(source, destination string) error {
@@ -194,4 +217,8 @@ func validState(value string) bool {
 		return true
 	}
 	return false
+}
+
+func validKind(value string) bool {
+	return value == "import-replacement" || value == "legacy-migration"
 }
