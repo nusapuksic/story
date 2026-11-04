@@ -165,6 +165,9 @@ func (r *Repository) chaptersForSyncRun(runID string) ([]*manuscript.Chapter, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	chapters := make([]*manuscript.Chapter, 0, len(current))
 	for _, entry := range current {
 		blocks, err := r.currentBlocks(entry.sourceID, entry.chapter.ID)

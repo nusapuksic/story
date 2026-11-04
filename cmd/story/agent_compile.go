@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 
+	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
+	"github.com/nusapuksic/story/internal/retrieval"
+	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
 var analysisGoals = []string{
@@ -20,6 +20,10 @@ var analysisGoals = []string{
 }
 
 func runAgentCompile(goal, layer, chapterID string, all, plan bool, resume string, force bool) error {
+	return runAgentCompileWithContext(goal, layer, chapterID, all, plan, resume, force, false)
+}
+
+func runAgentCompileWithContext(goal, layer, chapterID string, all, plan bool, resume string, force, withAuthorContext bool) error {
 	p, err := openProject()
 	if err != nil {
 		return err
@@ -30,7 +34,7 @@ func runAgentCompile(goal, layer, chapterID string, all, plan bool, resume strin
 	}
 	defer repo.Close()
 	if resume != "" {
-		if goal != "" || layer != "" || all || plan || chapterID != "" || force {
+		if goal != "" || layer != "" || all || plan || chapterID != "" || force || withAuthorContext {
 			return fmt.Errorf("--resume only accepts an explicit run ID; do not combine it with scope-selection flags")
 		}
 		return emitNextTask(repo, resume)
@@ -42,20 +46,44 @@ func runAgentCompile(goal, layer, chapterID string, all, plan bool, resume strin
 		}
 		return err
 	}
+	if len(goals) == 0 {
+		return printGoalCatalog()
+	}
 	if chapterID != "" && containsGoal(goals, "book-summary") && !all {
 		return fmt.Errorf("book-summary with --chapter requires explicit scope expansion; re-run with --all or select chapter-summary")
+	}
+	// Capture the author signature and issue work under the same mutation lock
+	// used by journal application. A plan remains a read-only preview.
+	if !plan {
+		release, err := reviewlog.LockProject(p.Dir)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	sourceSignature, err := manuscriptSignature(p)
 	if err != nil {
 		return err
 	}
-	scope, err := json.Marshal(map[string]any{"chapter_id": chapterID, "goals": goals})
+	scopeData := map[string]any{"chapter_id": chapterID, "goals": goals}
+	contextSignature := ""
+	if withAuthorContext {
+		contextSignature, err = authorcontext.Signature(p.Dir)
+		if err != nil {
+			return err
+		}
+		scopeData["context_signature"] = contextSignature
+	}
+	scope, err := json.Marshal(scopeData)
 	if err != nil {
 		return err
 	}
 	tasks := make([]manuscriptrepo.TaskDefinition, 0, len(goals))
 	for _, g := range goals {
 		instruction := taskInstruction(g, chapterID, sourceSignature)
+		if contextSignature != "" {
+			instruction += " Retrieve author context separately with story context --basis both; author declarations are not manuscript proof. Input author-context signature: " + contextSignature + "."
+		}
 		tasks = append(tasks, manuscriptrepo.TaskDefinition{Signature: signature(g, string(scope), sourceSignature), Instruction: instruction})
 	}
 	if plan {
@@ -71,11 +99,14 @@ func runAgentCompile(goal, layer, chapterID string, all, plan bool, resume strin
 	if err != nil {
 		return err
 	}
+	if err := validateTaskContext(p.Dir, repo, run.ID); err != nil {
+		return err
+	}
+	task, err := repo.NextTask(run.ID)
+	if err != nil {
+		return err
+	}
 	if flags.jsonOut {
-		task, err := repo.NextTask(run.ID)
-		if err != nil {
-			return err
-		}
 		return printJSON(map[string]any{"run": run, "created": created, "next_task": task})
 	}
 	if created {
@@ -83,7 +114,7 @@ func runAgentCompile(goal, layer, chapterID string, all, plan bool, resume strin
 	} else {
 		info("Reusing matching host-agent run %s (%s).", run.ID, run.Goal)
 	}
-	return emitNextTask(repo, run.ID)
+	return emitTaskResult(repo, run.ID, task)
 }
 
 func selectedGoals(goal, layer string, all bool) ([]string, error) {
@@ -137,10 +168,22 @@ func emitPlan(goals []string, chapterID, sourceSignature string, tasks []manuscr
 }
 
 func emitNextTask(repo *manuscriptrepo.Repository, runID string) error {
+	release, err := reviewlog.LockProject(flags.projectDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := validateTaskContext(flags.projectDir, repo, runID); err != nil {
+		return err
+	}
 	task, err := repo.NextTask(runID)
 	if err != nil {
 		return err
 	}
+	return emitTaskResult(repo, runID, task)
+}
+
+func emitTaskResult(repo *manuscriptrepo.Repository, runID string, task *manuscriptrepo.Task) error {
 	status, err := repo.Status(runID)
 	if err != nil {
 		return err
@@ -167,46 +210,7 @@ func taskInstruction(goal, chapterID, sourceSignature string) string {
 }
 
 func manuscriptSignature(p *project.Project) (string, error) {
-	h := sha256.New()
-	paths := []string{}
-	for _, rel := range []string{project.TOCPath, project.ChaptersDir} {
-		path := p.Path(rel)
-		info, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() {
-			paths = append(paths, path)
-			continue
-		}
-		err = filepath.WalkDir(path, func(candidate string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.Type().IsRegular() {
-				paths = append(paths, candidate)
-			}
-			return nil
-		})
-		if err != nil {
-			return "", err
-		}
-	}
-	sort.Strings(paths)
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return "", err
-		}
-		h.Write([]byte(filepath.ToSlash(path)))
-		h.Write([]byte{0})
-		h.Write(data)
-		h.Write([]byte{0})
-	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return retrieval.SourceSignature(p)
 }
 
 func signature(parts ...string) string {

@@ -1,11 +1,13 @@
 package portable
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 )
@@ -16,10 +18,7 @@ func TestExportVerifyRestoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(p.Path("author"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p.Path("author/context.jsonl"), []byte("{\"statement\":\"draft intent\"}\n"), 0o644); err != nil {
+	if _, err := authorcontext.Apply(p.Dir, authorcontext.Proposal{Action: "create", Kind: "intent", Text: "draft intent"}, authorcontext.Authorization{Actor: "author", Source: "explicit test instruction"}); err != nil {
 		t.Fatal(err)
 	}
 	exportDir := filepath.Join(t.TempDir(), "export")
@@ -49,6 +48,74 @@ func TestExportVerifyRestoreRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(restored.Path(project.IndexPath)); err != nil {
 		t.Fatalf("restored index not rebuilt: %v", err)
+	}
+	originalContext, err := os.ReadFile(p.Path(authorcontext.RelativePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredContext, err := os.ReadFile(restored.Path(authorcontext.RelativePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(originalContext, restoredContext) {
+		t.Fatal("restore changed the canonical author journal")
+	}
+}
+
+func TestExportRejectsInvalidAuthorJournalBeforeCreatingDestination(t *testing.T) {
+	p, err := project.Init(filepath.Join(t.TempDir(), "source"), project.InitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.Path("author"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Path(authorcontext.RelativePath), []byte("{\"statement\":\"unversioned\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "export")
+	if _, err := Export(p, destination); err == nil {
+		t.Fatal("Export accepted an invalid author journal")
+	}
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Export mutated destination: %v", err)
+	}
+}
+
+func TestVerifyRejectsInvalidAuthorJournalWithCorrectHash(t *testing.T) {
+	p, err := project.Init(filepath.Join(t.TempDir(), "source"), project.InitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "export")
+	manifest, err := Export(p, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(destination, filepath.FromSlash(authorcontext.RelativePath))
+	if err := os.MkdirAll(filepath.Dir(journal), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("{\"statement\":\"unversioned\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := fileHash(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Files[authorcontext.RelativePath] = hash
+	if err := writeManifest(destination, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(destination); !errors.Is(err, ErrInvalidExport) {
+		t.Fatalf("Verify = %v, want invalid export", err)
+	}
+	into := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(destination, into); !errors.Is(err, ErrInvalidExport) {
+		t.Fatalf("Restore = %v, want invalid export", err)
+	}
+	if _, err := os.Stat(into); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Restore mutated destination: %v", err)
 	}
 }
 

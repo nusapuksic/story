@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
@@ -44,6 +45,9 @@ var ErrInvalidExport = errors.New("invalid portable export")
 
 // Export writes a verified portable snapshot to an empty directory.
 func Export(p *project.Project, destination string) (Manifest, error) {
+	if err := authorcontext.Validate(p.Dir); err != nil {
+		return Manifest{}, fmt.Errorf("export author context: %w", err)
+	}
 	if err := requireEmpty(destination); err != nil {
 		return Manifest{}, err
 	}
@@ -118,6 +122,9 @@ func Verify(directory string) (Manifest, error) {
 	}
 	if _, ok := manifest.Files["story.toml"]; !ok {
 		return Manifest{}, fmt.Errorf("verify export: %w: missing story.toml", ErrInvalidExport)
+	}
+	if err := authorcontext.Validate(directory); err != nil {
+		return Manifest{}, fmt.Errorf("verify export: %w: author context: %v", ErrInvalidExport, err)
 	}
 	metadata, counts, err := validateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), manifest.ProjectID, manifest.StorageFormat)
 	if err != nil || metadata.ProjectID != manifest.ProjectID || metadata.StorageFormat != manifest.StorageFormat || !equalCounts(counts, manifest.Counts) {

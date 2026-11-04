@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/config"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -56,6 +57,8 @@ func runDoctor() error {
 		return fmt.Errorf("doctor: %w", err)
 	}
 	check("project configuration", true, "")
+	contextErr := authorcontext.Validate(p.Dir)
+	check("author context journal", contextErr == nil, fmt.Sprintf("%v", contextErr))
 	// Durable state is canonical in v0.2. The rebuildable .story index can be
 	// recreated, but a missing/corrupt root database requires recovery rather
 	// than silently minting new paragraph identities.

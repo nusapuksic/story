@@ -43,3 +43,10 @@ original IDs and signatures.
 record counts, project/storage metadata, and referential integrity by
 reconstructing the durable database in a temporary location. Unknown export
 format versions must be rejected rather than guessed or partially restored.
+
+When `author/context.jsonl` is present, export and verification also validate its
+versioned revision chain, authorization provenance, identifiers, and entry
+semantics. Correct file hashes alone do not make an invalid journal restorable.
+Its exact bytes and historical revisions survive export/restore. Projects without
+an author-context journal remain valid. Author-context task dependencies are
+preserved in each run's immutable `scope_json`; no new durable table is needed.

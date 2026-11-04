@@ -1,6 +1,6 @@
 Story CLI Specification
 
-Version: 0.2 foundation
+Version: 0.2 phase 4
 Status: normative implementation contract
 Implementation language: Go
 Primary purpose: Maintain a durable, local manuscript workspace and expose bounded evidence and explicit host-agent tasks without running inference.
@@ -22,9 +22,10 @@ model server, or invoke host-model sampling.
 The foundation includes clean Markdown import, durable paragraph/source
 history, explicit sync, v0.1 migration, recovery, backup, portable
 export/verification/restore, bounded manuscript evidence, and sequential
-host-agent task issuance. Author-context journals, candidate alternatives and
-selection, dependency-aware result publication, and MCP transport are follow-up
-work and are not available merely because an integration skill mentions them.
+host-agent task issuance, authorized author-context journals, and revision-aware
+evidence paging. Candidate alternatives and selection, dependency-aware result
+publication, and MCP transport remain follow-up work and are not available
+merely because an integration skill mentions them.
 
 ### Authority and layout
 
@@ -104,15 +105,53 @@ layout and reference rules are in [project-export-format.md](project-export-form
 
 ### Evidence and explicit host-agent tasks
 
-`story context <query> [--chapter <id>] [--max-evidence <n>]` returns bounded
-manuscript evidence only. It never answers, summarizes, infers absence from an
-empty response, or contacts a model. JSON output identifies the project,
-requested/searched scope, returned counts, and truncation limits. Clients must
-not represent a truncated search as complete.
+`story context <query> [--chapter <id>] [--max-evidence <n>] [--max-bytes <n>]
+[--basis manuscript|author-context|both] [--cursor <cursor>]` returns bounded
+evidence, defaulting to manuscript basis. Manuscript evidence, author declarations,
+and generated analysis are separate typed collections. Search uses case-insensitive
+all-term substring matching; `*` requests all records. It never answers,
+summarizes, infers absence from an empty response, or contacts a model.
+
+JSON uses the `story-evidence-v1` envelope, including project and input signatures,
+requested/searched chapter IDs, paragraph/source revision references, collection
+counts, freshness/trust, unsynchronized Markdown warnings, and missing revision-bound
+analysis. Limits count all returned records and their UTF-8 JSON bytes, excluding
+envelope metadata. The default byte budget comes from `task.evidence_limit_bytes`
+(96 KiB fallback); records are never silently clipped. An indivisible oversized
+record yields `oversized_record` with a cursor; increase the byte budget to proceed.
+An exhausted page has no cursor. Cursors bind the query, scope, basis, manuscript
+snapshot, author journal, and model/review state; changed state fails with
+`stale_cursor`. Legacy generated records have unknown revision freshness and do
+not satisfy the missing-analysis inventory. Clients must not represent keyword
+matches or a truncated search as complete manuscript coverage.
+
+`author/context.jsonl` is a canonical, versioned journal of author declarations,
+with code-owned entry and revision IDs. Kinds are `intent`, `world_rule`,
+`timeline_fact`, `identity_note`, and `editorial_question`. It is separate from
+manuscript authority; an uncited intent is never manuscript evidence.
+Author declarations are project-wide; `--chapter` restricts manuscript and
+analysis collections only. Author-only retrieval reports no searched manuscript
+chapters or missing manuscript analysis.
+
+```
+story author context list
+story author context show <entry-id> [--history]
+story author context propose --file <proposal.json>
+story author context apply --file <proposal.json> --authorized-by <author> --authorization-source <approval-reference>
+```
+
+A proposal contains `action`, `kind`, `text`, and, for existing entries,
+`entry_id` and `base_revision_id`. `propose` validates without writing and may fill
+the current base revision for approval. `apply` records explicit authorization
+provenance and refuses a missing/stale base. `create`/`revise` supply text;
+`resolve`/`retire` preserve it. These status transitions are terminal except that
+a resolved entry may be retired. Doctor, projection rebuild, and portable
+verification validate the entire journal. Operational backup preserves its bytes
+even when recovery from corruption is needed.
 
 ```
 story compile --plan --goal <goal> [--chapter <id>]
-story compile --goal <goal> [--chapter <id>]
+story compile --goal <goal> [--chapter <id>] [--author-context]
 story compile --resume <run-id>
 story tasks next <run-id>
 story tasks submit <task-id> --file <result.json>
@@ -126,6 +165,12 @@ them; `--plan` does not mutate. Repeated matching requests reuse their run, and
 at most one task per run is issued. Story has no workers, timers, leases,
 background queues, or parallel task execution.
 
+`--author-context` binds a new run to the exact current journal signature and
+instructs the host to retrieve declarations separately. A later journal change
+prevents issuing or submitting unfinished work from that run; re-plan explicitly.
+Manuscript-only and legacy runs carry no author-context dependency. Identical
+retries of completed submissions preserve their original idempotent behavior.
+
 The host retrieves evidence and submits JSON. The foundation validates a
 generic outcome and paragraph citations, preserves idempotent retries, and
 records task state. It does not yet publish candidates to `model/`, resolve
@@ -138,7 +183,7 @@ use evidence with the host agent instead.
 Legacy provider/Ollaya configuration is historical provenance only. It is not
 required or activated for v0.2. The v0.2 foundation deliberately excludes
 embedded OpenAI-compatible providers, Ollaya, model health checks, public/hosted
-MCP, autonomous scheduling, author-context storage, candidate selection,
+MCP, autonomous scheduling, candidate selection,
 collaboration, and automatic export synchronization.
 
 ---

@@ -13,6 +13,7 @@ import (
 	"github.com/nusapuksic/story/internal/compiler"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/provider"
 	"github.com/nusapuksic/story/internal/store"
@@ -61,6 +62,10 @@ func buildTestProject(t *testing.T) (*project.Project, *store.Store) {
 	if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {
 		t.Fatalf("SaveTOC: %v", err)
 	}
+
+	// Clean Markdown carries no IDs; the durable baseline owns the fixture's
+	// paragraph identities and supplies them when the disposable index rebuilds.
+	storeCompilerTestBaseline(t, p, []*manuscript.Chapter{ch})
 
 	// Rebuild the SQLite index.
 	if err := store.Rebuild(p); err != nil {
@@ -1250,6 +1255,7 @@ func buildTestProjectWithChapters(t *testing.T, specs []compileTestChapter) (*pr
 	p.Config.Compile.SceneCardWorkers = 1
 
 	toc := manuscript.TOC{Version: 1}
+	chapters := make([]*manuscript.Chapter, 0, len(specs))
 	for i, spec := range specs {
 		chapterID := ids.ChapterID(i + 1)
 		ch := &manuscript.Chapter{
@@ -1269,6 +1275,7 @@ func buildTestProjectWithChapters(t *testing.T, specs []compileTestChapter) (*pr
 		if err := manuscript.WriteChapter(p.Path(project.ManuscriptDir), ch); err != nil {
 			t.Fatalf("WriteChapter %s: %v", chapterID, err)
 		}
+		chapters = append(chapters, ch)
 		toc.Chapters = append(toc.Chapters, manuscript.TOCEntry{
 			ID:        ch.ID,
 			Order:     ch.Order,
@@ -1280,6 +1287,7 @@ func buildTestProjectWithChapters(t *testing.T, specs []compileTestChapter) (*pr
 	if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {
 		t.Fatalf("SaveTOC: %v", err)
 	}
+	storeCompilerTestBaseline(t, p, chapters)
 	if err := store.Rebuild(p); err != nil {
 		t.Fatalf("store.Rebuild: %v", err)
 	}
@@ -1290,6 +1298,18 @@ func buildTestProjectWithChapters(t *testing.T, specs []compileTestChapter) (*pr
 	}
 	t.Cleanup(func() { st.Close() })
 	return p, st
+}
+
+func storeCompilerTestBaseline(t *testing.T, p *project.Project, chapters []*manuscript.Chapter) {
+	t.Helper()
+	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatalf("open durable fixture repository: %v", err)
+	}
+	defer repo.Close()
+	if err := repo.StoreBaseline(chapters); err != nil {
+		t.Fatalf("store durable fixture baseline: %v", err)
+	}
 }
 
 func TestCompileSummariesSendsChaptersOneAtATime(t *testing.T) {
@@ -2186,6 +2206,9 @@ func TestCompileEntitiesEmptyResultWritesCommittedSnapshot(t *testing.T) {
 
 func TestCompileWritesResponseAudit(t *testing.T) {
 	p, st := buildTestProject(t)
+	// The legacy audit must record the selected value rather than depend on
+	// provider-free initialization supplying an inference default.
+	p.Config.Compile.Temperature = 0.1
 	seedEntityReverseIndex(t, p, st)
 	fake := &fakeProvider{
 		response:     "",

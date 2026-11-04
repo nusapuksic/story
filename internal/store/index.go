@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -51,6 +52,9 @@ type ImportRow struct {
 // the canonical project files (story.toml, manuscript/toc.toml and the
 // canonical chapter files).
 func Rebuild(p *project.Project) (retErr error) {
+	if err := authorcontext.Validate(p.Dir); err != nil {
+		return fmt.Errorf("rebuild index: validate author context: %w", err)
+	}
 	indexPath := p.Path(project.IndexPath)
 	if err := os.MkdirAll(filepath.Dir(indexPath), 0o755); err != nil {
 		return fmt.Errorf("rebuild index: %w", err)

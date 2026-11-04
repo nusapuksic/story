@@ -8,6 +8,7 @@ import (
 
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
+	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
 // newTasksCmd exposes the complete explicit host-agent loop to shells and
@@ -66,11 +67,25 @@ func newTasksSubmitCmd() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("read submission %s: %w", file, err)
 		}
+		release, err := reviewlog.LockProject(flags.projectDir)
+		if err != nil {
+			return err
+		}
+		defer release()
 		repo, err := openTaskRepository()
 		if err != nil {
 			return err
 		}
 		defer repo.Close()
+		task, err := repo.TaskByID(args[0])
+		if err != nil {
+			return err
+		}
+		if task.Status != manuscriptrepo.RunStatusCompleted {
+			if err := validateTaskContext(flags.projectDir, repo, task.RunID); err != nil {
+				return err
+			}
+		}
 		if err := repo.Submit(args[0], signature(args[0], string(data)), string(data)); err != nil {
 			return err
 		}

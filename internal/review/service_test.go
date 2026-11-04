@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
 )
@@ -221,6 +222,20 @@ func reviewFixture(t *testing.T) *project.Project {
 	chapter := &manuscript.Chapter{ID: "ch-0001", Order: 1, Title: "One", File: "chapters/ch-0001.md", SourceKey: "one.md", Blocks: []manuscript.Block{{Type: manuscript.BlockParagraph, ParagraphID: "p-1", Text: "Mara receives the letter."}}}
 	if err := manuscript.WriteChapter(p.Path(project.ManuscriptDir), chapter); err != nil {
 		t.Fatal(err)
+	}
+	// v0.2 writes clean Markdown; preserve the fixture's historical p-1
+	// identity in durable storage before rebuilding the disposable index.
+	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineErr := repo.StoreBaseline([]*manuscript.Chapter{chapter})
+	closeErr := repo.Close()
+	if baselineErr != nil {
+		t.Fatal(baselineErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	toc := manuscript.TOC{Version: 1, Chapters: []manuscript.TOCEntry{{ID: chapter.ID, Order: chapter.Order, Title: chapter.Title, File: chapter.File, SourceKey: chapter.SourceKey}}}
 	if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {

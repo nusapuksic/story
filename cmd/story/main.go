@@ -114,6 +114,7 @@ func newRootCmd() *cobra.Command {
 		newReviewCmd(),
 		newSearchCmd(),
 		newContextCmd(),
+		newAuthorCmd(),
 		newExportCmd(),
 		newRetiredAskCmd(),
 	)

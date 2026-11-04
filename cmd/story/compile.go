@@ -20,13 +20,14 @@ import (
 
 func newCompileCmd() *cobra.Command {
 	var (
-		layer     string
-		goal      string
-		chapterID string
-		all       bool
-		plan      bool
-		resume    string
-		force     bool
+		layer         string
+		goal          string
+		chapterID     string
+		all           bool
+		plan          bool
+		resume        string
+		force         bool
+		authorContext bool
 	)
 	cmd := &cobra.Command{
 		Use:   "compile",
@@ -34,7 +35,7 @@ func newCompileCmd() *cobra.Command {
 		Long:  "Compile prepares deterministic, durable work for the host agent. Story never contacts a model; use story tasks next and submit to complete the loop.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runAgentCompile(goal, layer, chapterID, all, plan, resume, force)
+			return runAgentCompileWithContext(goal, layer, chapterID, all, plan, resume, force, authorContext)
 		},
 	}
 	cmd.Flags().StringVar(&goal, "goal", "", "analysis goal: scene-analysis, chapter-summary, book-summary, character-map, role-analysis, or semantic-review")
@@ -44,6 +45,7 @@ func newCompileCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&plan, "plan", false, "preview required work without creating a run")
 	cmd.Flags().StringVar(&resume, "resume", "", "resume an explicit durable run ID")
 	cmd.Flags().BoolVar(&force, "force", false, "create a fresh request for the selected closure")
+	cmd.Flags().BoolVar(&authorContext, "author-context", false, "bind this run to the current author-context journal signature")
 	cmd.AddCommand(newCompileStatusCmd(), newCompilePrincipalsCmd())
 	return cmd
 }
