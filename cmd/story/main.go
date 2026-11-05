@@ -111,6 +111,7 @@ func newRootCmd() *cobra.Command {
 		newConfigCmd(),
 		newCompileCmd(),
 		newTasksCmd(),
+		newAnalysisCmd(),
 		newReviewCmd(),
 		newSearchCmd(),
 		newContextCmd(),

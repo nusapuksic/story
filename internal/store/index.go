@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -54,6 +55,9 @@ type ImportRow struct {
 func Rebuild(p *project.Project) (retErr error) {
 	if err := authorcontext.Validate(p.Dir); err != nil {
 		return fmt.Errorf("rebuild index: validate author context: %w", err)
+	}
+	if err := candidate.Validate(p.Dir); err != nil {
+		return fmt.Errorf("rebuild index: validate analysis candidates: %w", err)
 	}
 	indexPath := p.Path(project.IndexPath)
 	if err := os.MkdirAll(filepath.Dir(indexPath), 0o755); err != nil {

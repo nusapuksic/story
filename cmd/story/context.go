@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/nusapuksic/story/internal/analysis"
 	"github.com/nusapuksic/story/internal/retrieval"
 )
 
@@ -36,7 +37,7 @@ func runContextOptions(query string, opts retrieval.EvidenceOptions) error {
 	if err != nil {
 		return err
 	}
-	result, err := retrieval.Retrieve(p, query, opts)
+	result, err := analysis.New(p).Context(query, opts)
 	if err != nil {
 		return err
 	}

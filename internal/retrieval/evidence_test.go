@@ -9,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/retrieval"
+	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
 func evidenceProject(t *testing.T) (*project.Project, []*manuscript.Chapter) {
@@ -292,5 +294,220 @@ func TestEvidenceUnsynchronizedMarkdownKeepsHistoricalRevisionResolvable(t *test
 	}
 	if after.UnsynchronizedMarkdown || after.ManuscriptEvidence[0].ParagraphRevisionID == ref.ParagraphRevisionID {
 		t.Fatalf("new revision metadata: %+v", after)
+	}
+}
+
+func publishEvidenceCandidate(t *testing.T, p *project.Project, task, kind, chapterID, summary string) candidate.Record {
+	t.Helper()
+	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refs, err := repo.EvidenceSnapshot()
+	repo.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	citations := []candidate.Citation{}
+	for _, ref := range refs {
+		if chapterID == "" || ref.ChapterID == chapterID {
+			citations = append(citations, candidate.Citation{ParagraphID: ref.ParagraphID, ParagraphRevisionID: ref.ParagraphRevisionID, SourceRevisionID: ref.SourceRevisionID})
+			break
+		}
+	}
+	payload, err := json.Marshal(map[string]any{"summary": summary, "citations": citations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := kind + ":" + chapterID
+	if chapterID == "" {
+		key = kind + ":book"
+	}
+	unlock, err := reviewlog.LockProject(p.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	record, _, err := candidate.PublishLocked(p.Dir, candidate.Input{LogicalKey: key, Kind: kind, ChapterID: chapterID, RunID: "run-" + task, TaskID: task, TaskSignature: "signature-" + task, SourceSignature: "scoped-source", ContextSignature: "context", SelectionSignature: "selection", ContractVersion: "story-task-v1", InstructionVersion: "story-analysis-v1", SubmissionKey: "key-" + task, Submission: string(payload), Contract: json.RawMessage(`{}`), Payload: payload, Citations: citations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func missingOutput(response retrieval.EvidenceResponse, kind, chapterID string) (string, bool) {
+	for _, missing := range response.MissingAnalysis {
+		if missing.Kind == kind && missing.ChapterID == chapterID {
+			return missing.Reason, true
+		}
+	}
+	return "", false
+}
+
+func TestEvidenceCanonicalCandidatesRequireApplicationFreshnessAndOnlyReturnEffective(t *testing.T) {
+	p, _ := evidenceProject(t)
+	first := publishEvidenceCandidate(t, p, "first", "scene-analysis", "ch-0001", "Original analysis")
+	second := publishEvidenceCandidate(t, p, "second", "scene-analysis", "ch-0001", "Alternative analysis")
+	unknown, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unknown.Analysis) != 1 || unknown.Analysis[0].CandidateID != first.ID || unknown.Analysis[0].Freshness != "requires_freshness_check" || unknown.Analysis[0].Trust != "generated_interpretation" {
+		t.Fatalf("publication implied fresh or alternatives leaked: %+v", unknown.Analysis)
+	}
+	if reason, missing := missingOutput(unknown, "scene-analysis", "ch-0001"); !missing || reason != "selected_output_requires_freshness_check" {
+		t.Fatalf("unchecked candidate satisfied output: %+v", unknown.MissingAnalysis)
+	}
+	checked := 0
+	fresh, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{CandidateFreshness: func(record candidate.Record) (string, error) {
+		checked++
+		if record.ID != first.ID {
+			t.Fatalf("unselected candidate evaluated: %s", record.ID)
+		}
+		return "fresh", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked != 1 || fresh.Analysis[0].Freshness != "fresh" || fresh.Analysis[0].SourceSignature != first.SourceSignature {
+		t.Fatalf("application freshness metadata: %+v", fresh.Analysis)
+	}
+	if _, missing := missingOutput(fresh, "scene-analysis", "ch-0001"); missing {
+		t.Fatal("fresh effective candidate remained missing")
+	}
+	unlock, err := reviewlog.LockProject(p.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = candidate.SelectLocked(p.Dir, second.ID, first.ID, "", second.PayloadHash, "Explicit alternative")
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected.Analysis) != 1 || selected.Analysis[0].CandidateID != second.ID {
+		t.Fatalf("selection not reflected: %+v", selected.Analysis)
+	}
+}
+
+func TestEvidenceSelectedFreshnessAndReviewDriveMissingInventory(t *testing.T) {
+	for _, state := range []string{"fresh", "stale", "invalid"} {
+		t.Run(state, func(t *testing.T) {
+			p, _ := evidenceProject(t)
+			record := publishEvidenceCandidate(t, p, "first", "chapter-summary", "ch-0001", "Analysis not matching the query")
+			response, err := retrieval.Retrieve(p, "forest road", retrieval.EvidenceOptions{ChapterID: "ch-0001", CandidateFreshness: func(candidate.Record) (string, error) { return state, nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Analysis) != 0 {
+				t.Fatal("query filter did not apply to analysis")
+			}
+			reason, missing := missingOutput(response, "chapter-summary", "ch-0001")
+			if state == "fresh" && missing {
+				t.Fatal("fresh published work requires a keyword hit to satisfy inventory")
+			}
+			if state != "fresh" && (!missing || reason != "selected_output_"+state) {
+				t.Fatalf("stale/invalid inventory: %+v", response.MissingAnalysis)
+			}
+			if _, missing := missingOutput(response, "book-summary", ""); missing {
+				t.Fatal("chapter request reported a whole-book output requirement")
+			}
+			if state == "fresh" {
+				base, err := reviewlog.Hash(record.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := reviewlog.Event{Version: 1, EventID: "review-reject", Target: "candidate:" + record.ID, BaseHash: base, Action: "reject", Timestamp: "2026-11-05T00:00:00Z"}
+				raw, _ := json.Marshal(event)
+				if err := os.WriteFile(p.Path("reviews/decisions.jsonl"), append(raw, '\n'), 0600); err != nil {
+					t.Fatal(err)
+				}
+				rejected, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{ChapterID: "ch-0001", CandidateFreshness: func(candidate.Record) (string, error) { return "fresh", nil }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rejected.Analysis[0].Freshness != "fresh" || rejected.Analysis[0].ReviewStatus != "rejected" {
+					t.Fatal("review state conflated with source freshness")
+				}
+				if reason, missing := missingOutput(rejected, "chapter-summary", "ch-0001"); !missing || reason != "selected_output_review_rejected" {
+					t.Fatalf("rejected output treated as usable: %+v", rejected.MissingAnalysis)
+				}
+			}
+		})
+	}
+}
+
+func TestEvidenceCandidateBookScopeAndCursorSelectionChanges(t *testing.T) {
+	p, _ := evidenceProject(t)
+	first := publishEvidenceCandidate(t, p, "first", "scene-analysis", "ch-0001", "First")
+	second := publishEvidenceCandidate(t, p, "second", "scene-analysis", "ch-0001", "Second")
+	book := publishEvidenceCandidate(t, p, "book", "book-summary", "", "Book")
+	page, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{MaxRecords: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{ChapterID: "ch-0001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, analysis := range scoped.Analysis {
+		if analysis.CandidateID == book.ID {
+			t.Fatal("chapter scope included whole-book candidate")
+		}
+	}
+	unlock, err := reviewlog.LockProject(p.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = candidate.SelectLocked(p.Dir, second.ID, first.ID, "", second.PayloadHash, "Switch")
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{Cursor: page.NextCursor}); !errors.Is(err, retrieval.ErrStaleCursor) {
+		t.Fatalf("selection did not stale evidence cursor: %v", err)
+	}
+}
+
+func TestEvidenceLegacyAnalysisIDsAreStableAcrossUnrelatedLineInsertion(t *testing.T) {
+	p, _ := evidenceProject(t)
+	legacy := `{"record_type":"chapter_summary","chapter_id":"ch-0001","summary":"A forest road."}`
+	path := p.Path("model/summaries.jsonl")
+	if err := os.WriteFile(path, []byte(legacy+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := retrieval.Retrieve(p, "forest road", retrieval.EvidenceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"record_type":"chapter_summary","chapter_id":"ch-0002","summary":"Elsewhere."}`+"\n"+legacy+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := retrieval.Retrieve(p, "forest road", retrieval.EvidenceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before.Analysis) != 1 || len(after.Analysis) != 1 || before.Analysis[0].ID != after.Analysis[0].ID || after.Analysis[0].CandidateID != "" {
+		t.Fatalf("legacy wrappers changed IDs or imply canonical publication: %+v %+v", before.Analysis, after.Analysis)
+	}
+}
+
+func TestEvidenceFreshnessCallbackErrorsAndParserConfigurationArePinned(t *testing.T) {
+	p, _ := evidenceProject(t)
+	publishEvidenceCandidate(t, p, "first", "scene-analysis", "ch-0001", "First")
+	failure := errors.New("freshness failed")
+	if _, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{CandidateFreshness: func(candidate.Record) (string, error) { return "", failure }}); !errors.Is(err, failure) {
+		t.Fatalf("freshness errors silently ignored: %v", err)
+	}
+	page, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{MaxRecords: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Config.Manuscript.SceneBreakMarkers = append(p.Config.Manuscript.SceneBreakMarkers, "~~~")
+	if _, err := retrieval.Retrieve(p, "*", retrieval.EvidenceOptions{Cursor: page.NextCursor}); !errors.Is(err, retrieval.ErrStaleCursor) {
+		t.Fatalf("parser configuration did not stale cursor: %v", err)
 	}
 }

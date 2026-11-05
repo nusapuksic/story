@@ -26,6 +26,7 @@ type Event struct {
 	Timestamp      string          `json:"timestamp"`
 	Note           string          `json:"note,omitempty"`
 	NewTarget      string          `json:"new_target,omitempty"`
+	CandidateID    string          `json:"candidate_id,omitempty"`
 }
 
 type State struct {
@@ -103,6 +104,24 @@ func Validate(e Event) error {
 	}
 	if len(e.BaseHash) != 64 {
 		return errors.New("invalid base hash")
+	}
+	candidateTarget := strings.HasPrefix(e.Target, "candidate:")
+	if candidateTarget {
+		id := strings.TrimPrefix(e.Target, "candidate:")
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id {
+			return errors.New("candidate review requires an exact candidate target")
+		}
+		if e.CandidateID != "" && e.CandidateID != id {
+			return errors.New("candidate review ID does not match its target")
+		}
+		if e.Action == "draft" || e.Action == "supersede" {
+			return errors.New("candidate reviews cannot replace immutable payloads or select alternatives")
+		}
+		if _, err := hex.DecodeString(e.BaseHash); err != nil {
+			return errors.New("invalid candidate payload base hash")
+		}
+	} else if e.CandidateID != "" {
+		return errors.New("candidate review ID requires a candidate target")
 	}
 	switch e.Action {
 	case "draft":

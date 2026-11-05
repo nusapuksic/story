@@ -1,7 +1,6 @@
 package retrieval
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -29,6 +29,9 @@ var ErrInvalidCursor = errors.New("invalid_cursor: cursor does not match this ev
 type EvidenceOptions struct {
 	ChapterID, Basis, Cursor string
 	MaxRecords, MaxBytes     int
+	// CandidateFreshness belongs to the application layer. Retrieval never
+	// infers freshness merely from publication or author review status.
+	CandidateFreshness func(candidate.Record) (string, error)
 }
 
 type ManuscriptEvidence struct {
@@ -45,16 +48,26 @@ type AuthorEvidence struct {
 	Trust     string `json:"trust"`
 }
 
-// AnalysisEvidence preserves legacy generated records as unbound interpretations.
-// Legacy paragraph IDs cannot establish which revision a claim describes.
+// AnalysisEvidence distinguishes selected generated candidates from legacy
+// unbound interpretations. Neither collection becomes manuscript authority.
 type AnalysisEvidence struct {
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"`
-	ChapterID string          `json:"chapter_id,omitempty"`
-	Origin    string          `json:"origin"`
-	Freshness string          `json:"freshness"`
-	Trust     string          `json:"trust"`
-	Payload   json.RawMessage `json:"payload"`
+	ID                 string          `json:"id"`
+	Kind               string          `json:"kind"`
+	ChapterID          string          `json:"chapter_id,omitempty"`
+	Origin             string          `json:"origin"`
+	Freshness          string          `json:"freshness"`
+	Trust              string          `json:"trust"`
+	Payload            json.RawMessage `json:"payload"`
+	CandidateID        string          `json:"candidate_id,omitempty"`
+	LogicalKey         string          `json:"logical_key,omitempty"`
+	ReviewStatus       string          `json:"review_status,omitempty"`
+	ReviewRevision     string          `json:"review_revision,omitempty"`
+	ReviewReplacement  json.RawMessage `json:"review_replacement,omitempty"`
+	SourceSignature    string          `json:"source_signature,omitempty"`
+	ContextSignature   string          `json:"context_signature,omitempty"`
+	SelectionSignature string          `json:"selection_signature,omitempty"`
+	ContractVersion    string          `json:"contract_version,omitempty"`
+	InstructionVersion string          `json:"instruction_version,omitempty"`
 }
 
 type EvidenceCounts struct {
@@ -195,7 +208,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 	if result.UnsynchronizedMarkdown {
 		result.Warnings = append(result.Warnings, "Evidence is the last synchronized snapshot; run story sync to reconcile Markdown.")
 	}
-	request := evidenceHash(p.Config.ProjectID, query, opts.Basis, opts.ChapterID)
+	request := evidenceHash(p.Config.ProjectID, query, opts.Basis, opts.ChapterID, fmt.Sprint(opts.CandidateFreshness != nil))
 	cursor := evidenceCursor{Version: 1, Request: request, Source: source, Context: contextSignature, Selection: selection}
 	if opts.Cursor != "" {
 		if len(opts.Cursor) > 8192 {
@@ -237,7 +250,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 		}
 	}
 	if opts.Basis != "author-context" {
-		analyses, err := legacyAnalysis(p, opts.ChapterID)
+		analyses, availability, err := analysisEvidence(p, opts)
 		if err != nil {
 			return EvidenceResponse{}, err
 		}
@@ -246,7 +259,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 				records = append(records, record{"analysis", a})
 			}
 		}
-		result.MissingAnalysis = missingInventory(result.SearchedChapterScope)
+		result.MissingAnalysis = missingInventory(result.SearchedChapterScope, opts.ChapterID == "", availability)
 	}
 	if cursor.Offset > len(records) {
 		return EvidenceResponse{}, ErrInvalidCursor
@@ -350,9 +363,10 @@ func signatureForSnapshot(p *project.Project, chapters []manuscriptrepo.Evidence
 	}
 	// A sync may create a new revision while preserving identical prose bytes.
 	snapshot, err := json.Marshal(struct {
-		Chapters []manuscriptrepo.EvidenceChapter
-		Refs     []manuscriptrepo.ParagraphReference
-	}{chapters, refs})
+		Chapters     []manuscriptrepo.EvidenceChapter
+		Refs         []manuscriptrepo.ParagraphReference
+		SceneMarkers []string
+	}{chapters, refs, append([]string{}, p.Config.Manuscript.SceneBreakMarkers...)})
 	if err != nil {
 		return "", err
 	}
@@ -456,73 +470,73 @@ func unsynchronized(p *project.Project, current []*manuscript.Chapter) (bool, er
 	return false, nil
 }
 
-func legacyAnalysis(p *project.Project, chapterID string) ([]AnalysisEvidence, error) {
-	entries, err := os.ReadDir(p.Path(project.ModelDir))
-	if errors.Is(err, os.ErrNotExist) {
-		return []AnalysisEvidence{}, nil
-	}
+func analysisEvidence(p *project.Project, opts EvidenceOptions) ([]AnalysisEvidence, map[string]string, error) {
+	views, err := candidate.Catalog(p.Dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result := []AnalysisEvidence{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+	availability := map[string]string{}
+	for _, view := range views {
+		record := view.Candidate
+		if opts.ChapterID != "" && record.ChapterID != opts.ChapterID {
 			continue
 		}
-		path := p.Path(filepath.Join(project.ModelDir, entry.Name()))
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
+		if view.Legacy && record.Kind == "chapter_snapshot" {
+			continue
 		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 64*1024), MaxEvidenceBytes)
-		line := 0
-		for scanner.Scan() {
-			line++
-			raw := strings.TrimSpace(scanner.Text())
-			if raw == "" {
-				continue
-			}
-			var header struct {
-				Kind      string `json:"record_type"`
-				ChapterID string `json:"chapter_id"`
-			}
-			if err := json.Unmarshal([]byte(raw), &header); err != nil {
-				f.Close()
-				return nil, fmt.Errorf("read analysis %s:%d: %w", entry.Name(), line, err)
-			}
-			if chapterID != "" && header.ChapterID != chapterID {
-				continue
-			}
-			if header.Kind == "chapter_snapshot" {
-				continue
-			}
-			kind := header.Kind
-			if kind == "" {
-				kind = strings.TrimSuffix(entry.Name(), ".jsonl")
-			}
-			result = append(result, AnalysisEvidence{ID: "legacy:" + entry.Name() + ":" + fmt.Sprint(line) + ":" + evidenceHash(raw), Kind: kind, ChapterID: header.ChapterID, Origin: filepath.ToSlash(filepath.Join(project.ModelDir, entry.Name())), Freshness: "unknown_legacy_revision_binding", Trust: "generated_interpretation", Payload: json.RawMessage(raw)})
+		if !view.Legacy && !view.Effective {
+			continue
 		}
-		err = scanner.Err()
-		f.Close()
-		if err != nil {
-			return nil, fmt.Errorf("read analysis %s: %w", entry.Name(), err)
+		freshness := "unknown_legacy_revision_binding"
+		candidateID := ""
+		if !view.Legacy {
+			candidateID = record.ID
+			freshness = "requires_freshness_check"
+			if opts.CandidateFreshness != nil {
+				freshness, err = opts.CandidateFreshness(record)
+				if err != nil {
+					return nil, nil, err
+				}
+				if freshness == "" || freshness == "not_evaluated" {
+					freshness = "requires_freshness_check"
+				}
+			}
+			availability[record.LogicalKey] = freshness
+			switch view.ReviewStatus {
+			case "rejected", "stale", "superseded", "draft":
+				availability[record.LogicalKey] = "review_" + view.ReviewStatus
+			}
 		}
+		result = append(result, AnalysisEvidence{ID: record.ID, Kind: record.Kind, ChapterID: record.ChapterID, Origin: view.Origin, Freshness: freshness, Trust: "generated_interpretation", Payload: record.Payload, CandidateID: candidateID, LogicalKey: record.LogicalKey, ReviewStatus: view.ReviewStatus, ReviewRevision: view.ReviewRevision, ReviewReplacement: view.ReviewReplacement, SourceSignature: record.SourceSignature, ContextSignature: record.ContextSignature, SelectionSignature: record.SelectionSignature, ContractVersion: record.ContractVersion, InstructionVersion: record.InstructionVersion})
 	}
-	return result, nil
+	return result, availability, nil
 }
 
-func missingInventory(chapters []string) []MissingAnalysis {
+func missingInventory(chapters []string, includeBook bool, availability map[string]string) []MissingAnalysis {
 	result := []MissingAnalysis{}
-	// Until task publication supplies revision-bound outputs, a legacy record
-	// remains inspectable but cannot satisfy a freshness requirement.
+	appendMissing := func(kind, chapterID string) {
+		key := kind + ":" + chapterID
+		if chapterID == "" {
+			key = kind + ":book"
+		}
+		freshness, published := availability[key]
+		if published && freshness == "fresh" {
+			return
+		}
+		reason := "no_revision_bound_output"
+		if published {
+			reason = "selected_output_" + freshness
+		}
+		result = append(result, MissingAnalysis{Kind: kind, ChapterID: chapterID, Reason: reason})
+	}
 	for _, chapter := range chapters {
 		for _, kind := range []string{"scene-analysis", "chapter-summary", "character-map", "role-analysis", "semantic-review"} {
-			result = append(result, MissingAnalysis{Kind: kind, ChapterID: chapter, Reason: "no_revision_bound_output"})
+			appendMissing(kind, chapter)
 		}
 	}
-	if len(chapters) > 0 {
-		result = append(result, MissingAnalysis{Kind: "book-summary", Reason: "no_revision_bound_output"})
+	if includeBook && len(chapters) > 0 {
+		appendMissing("book-summary", "")
 	}
 	return result
 }

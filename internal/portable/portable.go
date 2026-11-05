@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
+	"github.com/nusapuksic/story/internal/candidatebinding"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
@@ -50,6 +52,9 @@ var ErrInvalidExport = errors.New("invalid portable export")
 func Export(p *project.Project, destination string) (Manifest, error) {
 	if err := authorcontext.Validate(p.Dir); err != nil {
 		return Manifest{}, fmt.Errorf("export author context: %w", err)
+	}
+	if err := validateCandidateBindings(p.Dir, p.Path(project.StoryDBPath)); err != nil {
+		return Manifest{}, fmt.Errorf("export analysis candidate bindings: %w", err)
 	}
 	if err := requireEmpty(destination); err != nil {
 		return Manifest{}, err
@@ -128,6 +133,20 @@ func Verify(directory string) (Manifest, error) {
 	}
 	if err := authorcontext.Validate(directory); err != nil {
 		return Manifest{}, fmt.Errorf("verify export: %w: author context: %v", ErrInvalidExport, err)
+	}
+	// Validate the same candidate/selection state that Restore will copy. A
+	// reserved canonical journal cannot exist outside the hashed manifest.
+	for _, rel := range []string{candidate.Path, candidate.SelectionsPath} {
+		if _, err := os.Stat(filepath.Join(directory, filepath.FromSlash(rel))); err == nil {
+			if _, listed := manifest.Files[rel]; !listed {
+				return Manifest{}, fmt.Errorf("verify export: %w: unlisted canonical candidate journal %s", ErrInvalidExport, rel)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Manifest{}, fmt.Errorf("verify export: %w: candidate journal: %v", ErrInvalidExport, err)
+		}
+	}
+	if err := candidate.Validate(directory); err != nil {
+		return Manifest{}, fmt.Errorf("verify export: %w: analysis candidates: %v", ErrInvalidExport, err)
 	}
 	metadata, counts, err := validateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), manifest.ProjectID, manifest.StorageFormat, manifest.Format)
 	if err != nil || metadata.ProjectID != manifest.ProjectID || metadata.StorageFormat != manifest.StorageFormat || !equalCounts(counts, manifest.Counts) {
@@ -446,7 +465,26 @@ func validateDurable(jsonlPath, projectID, storageFormat, format string) (manusc
 	}
 	defer os.RemoveAll(temporary)
 	metadata, err := hydrateDurable(jsonlPath, filepath.Join(temporary, project.StoryDBPath), projectID, storageFormat, format)
+	if err != nil {
+		return manuscriptrepo.ProjectMetadata{}, nil, err
+	}
+	// The durable stream always lives at durable/database.jsonl. Validate its
+	// candidate files against the hydrated database before Restore can create
+	// a destination, including bindings that file hashes alone cannot prove.
+	artifactDir := filepath.Dir(filepath.Dir(jsonlPath))
+	if err := validateCandidateBindings(artifactDir, filepath.Join(temporary, project.StoryDBPath)); err != nil {
+		return manuscriptrepo.ProjectMetadata{}, nil, fmt.Errorf("%w: analysis candidate bindings: %v", ErrInvalidExport, err)
+	}
 	return metadata, counts, err
+}
+
+func validateCandidateBindings(artifactDir, databasePath string) error {
+	repo, err := manuscriptrepo.Open(databasePath)
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	return candidatebinding.ValidateRepository(artifactDir, repo)
 }
 
 func equalCounts(a, b map[string]int) bool {

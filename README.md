@@ -1,8 +1,8 @@
 # story
 
-Story is a local-first Go workspace for fiction manuscripts. In the v0.2
-foundation, it owns durable manuscript identity, recovery, evidence, and
-explicit host-agent tasks; your host agent owns reasoning and model access.
+Story is a local-first Go workspace for fiction manuscripts. In v0.2, it owns
+durable manuscript identity, recovery, evidence, explicit host-agent tasks,
+and immutable analysis candidates; your host agent owns reasoning and model access.
 Story does not configure or contact model servers.
 
 The normative contract is [docs/cli-spec.md](docs/cli-spec.md). Upgrade
@@ -36,6 +36,9 @@ story --project C:\story-projects\my-novel compile --plan --goal scene-analysis 
 story --project C:\story-projects\my-novel compile --goal scene-analysis --chapter ch-0001
 story --project C:\story-projects\my-novel tasks next <run-id> --json
 story --project C:\story-projects\my-novel tasks submit <task-id> --file result.json
+story --project C:\story-projects\my-novel analysis list --json
+story --project C:\story-projects\my-novel analysis compare <left-candidate> <right-candidate>
+story --project C:\story-projects\my-novel analysis select <candidate-id>
 ```
 
 Before migration or material edits, create an operational backup. Portable
@@ -48,9 +51,12 @@ story export verify C:\story-exports\my-novel
 story export restore C:\story-exports\my-novel --into C:\story-projects\restored-copy
 ```
 
-`story ask` is retired in v0.2; use `story context` with the host agent. Full
-candidate publication/selection, author-context data, and MCP transport are
-future work.
+Use the exact response schema and evidence window returned by `tasks next --json`.
+Submissions publish immutable candidates; refreshes retain alternatives and explicit
+selection does not transfer review acceptance. Author declarations use
+`story author context`; they remain separate from manuscript evidence.
+`story ask` is retired in v0.2; use `story context` with the host agent.
+MCP transport and final release completion remain future work.
 
 ---
 

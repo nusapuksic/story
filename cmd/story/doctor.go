@@ -12,7 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nusapuksic/story/internal/analysis"
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/config"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -59,6 +61,8 @@ func runDoctor() error {
 	check("project configuration", true, "")
 	contextErr := authorcontext.Validate(p.Dir)
 	check("author context journal", contextErr == nil, fmt.Sprintf("%v", contextErr))
+	candidateErr := candidate.Validate(p.Dir)
+	check("analysis candidate journals", candidateErr == nil, fmt.Sprintf("%v", candidateErr))
 	// Durable state is canonical in v0.2. The rebuildable .story index can be
 	// recreated, but a missing/corrupt root database requires recovery rather
 	// than silently minting new paragraph identities.
@@ -68,6 +72,10 @@ func runDoctor() error {
 		_, metadataErr := durable.Metadata()
 		check("durable project metadata", metadataErr == nil, fmt.Sprintf("%v", metadataErr))
 		_ = durable.Close()
+		if candidateErr == nil {
+			bindingsErr := analysis.New(p).ValidatePublications()
+			check("analysis candidate task bindings", bindingsErr == nil, fmt.Sprintf("%v", bindingsErr))
+		}
 	}
 
 	// Check canonical directories exist.

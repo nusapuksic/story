@@ -23,9 +23,11 @@ import (
 var ErrConflict = errors.New("review base or revision changed; refresh the record")
 
 type Paragraph struct {
-	ID        string `json:"id"`
-	ChapterID string `json:"chapter_id"`
-	Text      string `json:"text"`
+	ID                  string `json:"id"`
+	ChapterID           string `json:"chapter_id"`
+	Text                string `json:"text"`
+	ParagraphRevisionID string `json:"paragraph_revision_id,omitempty"`
+	SourceRevisionID    string `json:"source_revision_id,omitempty"`
 }
 
 type Item struct {
@@ -92,10 +94,17 @@ func (s *Service) List() ([]Item, error) {
 		}
 		items = append(items, item)
 	}
-	return items, nil
+	candidates, err := s.listCandidates(events)
+	if err != nil {
+		return nil, err
+	}
+	return append(items, candidates...), nil
 }
 
 func (s *Service) Show(target string) (Item, error) {
+	if strings.HasPrefix(target, "candidate:") {
+		return s.showCandidate(target)
+	}
 	bases, context, err := s.loadBases(target)
 	if err != nil {
 		return Item{}, err
@@ -165,6 +174,9 @@ func makeItem(target string, base json.RawMessage, paragraphs []Paragraph, event
 }
 
 func targetType(target string) string {
+	if strings.HasPrefix(target, "candidate:") {
+		return "analysis_candidate"
+	}
 	if strings.HasPrefix(target, "scene_card:") {
 		return "scene_card"
 	}
@@ -192,6 +204,9 @@ func (s *Service) Supersede(oldTarget, newTarget, expectedBaseHash, expectedRevi
 }
 
 func (s *Service) write(target, action string, replacement json.RawMessage, expectedBaseHash, expectedRevision, note, newTarget string) (Item, error) {
+	if strings.HasPrefix(target, "candidate:") && (action == "draft" || action == "supersede") {
+		return Item{}, ErrImmutableCandidate
+	}
 	release, err := reviewlog.LockProject(s.Project.Dir)
 	if err != nil {
 		return Item{}, err
@@ -223,14 +238,19 @@ func (s *Service) write(target, action string, replacement json.RawMessage, expe
 		}
 	}
 	event := reviewlog.Event{Version: reviewlog.Version, EventID: "rev-" + ids.NewULID(), Target: target, BaseHash: item.BaseHash, ParentRevision: item.Revision, Action: action, Replacement: replacement, Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Note: note, NewTarget: newTarget}
+	if item.Type == "analysis_candidate" {
+		event.CandidateID = strings.TrimPrefix(target, "candidate:")
+	}
 	if err := reviewlog.Validate(event); err != nil {
 		return Item{}, err
 	}
 	if err := appendEvent(s.journalPath(), event); err != nil {
 		return Item{}, err
 	}
-	if err := store.Rebuild(s.Project); err != nil {
-		return Item{}, fmt.Errorf("review event %s was saved but index refresh failed; run story index rebuild: %w", event.EventID, err)
+	if item.Type != "analysis_candidate" {
+		if err := store.Rebuild(s.Project); err != nil {
+			return Item{}, fmt.Errorf("review event %s was saved but index refresh failed; run story index rebuild: %w", event.EventID, err)
+		}
 	}
 	return s.Show(target)
 }

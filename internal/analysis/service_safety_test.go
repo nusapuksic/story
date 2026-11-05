@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -265,7 +266,11 @@ func TestServiceCanonicalPrerequisitesSurvivePrettyEscapedJSONAndRestart(t *test
 		t.Fatalf("dependencies: %+v", summary.Contract.Dependencies)
 	}
 	dependency := summary.Contract.Dependencies[0]
-	if !bytes.Equal(dependency.Payload, canonical) || dependency.PayloadHash != hashParts(string(canonical)) {
+	_, payloadHash, err := candidate.HashPayload(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dependency.Payload, canonical) || dependency.PayloadHash != payloadHash {
 		t.Fatalf("dependency did not retain deterministic semantic payload: %+v", dependency)
 	}
 	resumed, err := New(p).Next(started.Run.ID)

@@ -71,3 +71,15 @@ semantics. Correct file hashes alone do not make an invalid journal restorable.
 Its exact bytes and historical revisions survive export/restore. Projects without
 an author-context journal remain valid. Author-context task dependencies are
 preserved in each run's immutable `scope_json`; no new durable table is needed.
+
+Candidate history (`model/analysis-candidates.jsonl`), proposal selections
+(`reviews/analysis-selections.jsonl`), and exact candidate-bound review events
+are also canonical payloads. Verification validates their versions, hashes,
+ancestry and selection chains, then checks candidate/task contract bindings and
+historical citations against the reconstructed durable repository. Reserved
+candidate journals that exist but are omitted from the manifest are rejected.
+Restore preserves candidate IDs, alternatives, selection revisions, review
+acceptance and original retry bytes. Pending task completion after an already
+published candidate remains replayable after restore. These additions keep
+`story-portable-v2`; older v0.2 builds reject unsupported `story-plan-v2` execution
+instead of interpreting it as a generic task.

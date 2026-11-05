@@ -50,7 +50,7 @@ func runAgentCompileOptions(goal, layer, chapterID string, all, plan bool, resum
 	}
 	result, err := service.Start(request)
 	if err != nil {
-		if errors.Is(err, analysis.ErrScopeExpansion) && flags.jsonOut {
+		if (errors.Is(err, analysis.ErrScopeExpansion) || errors.Is(err, analysis.ErrSelectionRequired)) && flags.jsonOut {
 			if outputErr := printJSON(result.Plan); outputErr != nil {
 				return outputErr
 			}
@@ -92,6 +92,9 @@ func printGoalCatalog() error {
 func emitPlan(plan analysis.Plan) error {
 	if flags.jsonOut {
 		return printJSON(plan)
+	}
+	for _, selection := range plan.SelectionRequired {
+		info("Selection required for %s: %s", selection.LogicalKey, selection.Reason)
 	}
 	info("Plan (no run created): goals=%s scope=%s", strings.Join(plan.Goals, ", "), strings.Join(plan.SearchedChapterScope, ", "))
 	if plan.RequiredScopeExpansion != nil {

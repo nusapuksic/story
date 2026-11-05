@@ -6,16 +6,31 @@ import (
 	"fmt"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/retrieval"
+	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
 type OutputDecision struct {
 	Work
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
-	TaskID string `json:"task_id,omitempty"`
+	State       string `json:"state"`
+	Reason      string `json:"reason,omitempty"`
+	TaskID      string `json:"task_id,omitempty"`
+	CandidateID string `json:"candidate_id,omitempty"`
 }
+
+type SelectionRequirement struct {
+	LogicalKey   string   `json:"logical_key"`
+	CandidateIDs []string `json:"candidate_ids"`
+	Reason       string   `json:"reason"`
+}
+type selectionError struct{ Requirement SelectionRequirement }
+
+func (e *selectionError) Error() string {
+	return ErrSelectionRequired.Error() + ": " + e.Requirement.LogicalKey
+}
+func (e *selectionError) Unwrap() error { return ErrSelectionRequired }
 
 type PlannedTask struct {
 	Work
@@ -25,18 +40,20 @@ type PlannedTask struct {
 }
 
 type Plan struct {
-	Version                string           `json:"version"`
-	ProjectID              string           `json:"project_id"`
-	Goals                  []string         `json:"goals"`
-	RequestedChapterScope  []string         `json:"requested_chapter_scope"`
-	SearchedChapterScope   []string         `json:"searched_chapter_scope"`
-	RequiredScopeExpansion *Expansion       `json:"required_scope_expansion"`
-	SourceSignature        string           `json:"source_signature"`
-	ContextSignature       string           `json:"context_signature,omitempty"`
-	RequestSignature       string           `json:"request_signature"`
-	Outputs                []OutputDecision `json:"outputs"`
-	Tasks                  []PlannedTask    `json:"tasks"`
-	Mutating               bool             `json:"mutating"`
+	Version                string                 `json:"version"`
+	ProjectID              string                 `json:"project_id"`
+	Goals                  []string               `json:"goals"`
+	RequestedChapterScope  []string               `json:"requested_chapter_scope"`
+	SearchedChapterScope   []string               `json:"searched_chapter_scope"`
+	RequiredScopeExpansion *Expansion             `json:"required_scope_expansion"`
+	SourceSignature        string                 `json:"source_signature"`
+	ContextSignature       string                 `json:"context_signature,omitempty"`
+	RequestSignature       string                 `json:"request_signature"`
+	Outputs                []OutputDecision       `json:"outputs"`
+	Tasks                  []PlannedTask          `json:"tasks"`
+	Mutating               bool                   `json:"mutating"`
+	SelectionRequired      []SelectionRequirement `json:"selection_required"`
+	SelectionRevisions     map[string]string      `json:"selection_revisions,omitempty"`
 }
 
 func (s *Service) plan(repo *manuscriptrepo.Repository, request Request) (Plan, error) {
@@ -56,7 +73,7 @@ func (s *Service) plan(repo *manuscriptrepo.Repository, request Request) (Plan, 
 	if err != nil {
 		return Plan{}, err
 	}
-	plan := Plan{Version: PlanVersion, ProjectID: s.Project.Config.ProjectID, Goals: closure.Goals, RequestedChapterScope: closure.RequestedChapterScope, SearchedChapterScope: closure.SearchedChapterScope, RequiredScopeExpansion: closure.RequiredScopeExpansion, ContextSignature: contextSignature, Tasks: []PlannedTask{}, Outputs: []OutputDecision{}}
+	plan := Plan{Version: PlanVersion, ProjectID: s.Project.Config.ProjectID, Goals: closure.Goals, RequestedChapterScope: closure.RequestedChapterScope, SearchedChapterScope: closure.SearchedChapterScope, RequiredScopeExpansion: closure.RequiredScopeExpansion, ContextSignature: contextSignature, Tasks: []PlannedTask{}, Outputs: []OutputDecision{}, SelectionRequired: []SelectionRequirement{}, SelectionRevisions: map[string]string{}}
 	if closure.RequiredScopeExpansion != nil {
 		return plan, nil
 	}
@@ -66,7 +83,11 @@ func (s *Service) plan(repo *manuscriptrepo.Repository, request Request) (Plan, 
 	}
 	inputSignatures := []string{PlanVersion, ContractVersion, InstructionVersion}
 	scheduled := map[string]bool{}
+	blocked := map[string]bool{}
 	for _, work := range closure.Tasks {
+		for _, key := range work.Dependencies {
+			plan.SelectionRevisions[key] = resolver.epochs[key]
+		}
 		source, refs, synced, err := resolver.inputs.workInputs(work)
 		if err != nil {
 			return Plan{}, err
@@ -77,13 +98,27 @@ func (s *Service) plan(repo *manuscriptrepo.Repository, request Request) (Plan, 
 		inputSignatures = append(inputSignatures, work.LogicalKey, source)
 		selected, err := resolver.selected(work)
 		if err != nil {
-			return Plan{}, err
+			var selection *selectionError
+			if !errors.As(err, &selection) {
+				return Plan{}, err
+			}
+			if !request.Force {
+				if !blocked[selection.Requirement.LogicalKey] {
+					plan.SelectionRequired = append(plan.SelectionRequired, selection.Requirement)
+				}
+				blocked[work.LogicalKey] = true
+				plan.Outputs = append(plan.Outputs, OutputDecision{Work: work, State: "selection_required", Reason: err.Error()})
+				continue
+			}
 		}
 		decision := OutputDecision{Work: work, State: "missing", Reason: "no validated output with current inputs"}
 		if selected != nil {
 			decision.State = "fresh"
 			decision.Reason = "reusable validated task result"
 			decision.TaskID = selected.task.ID
+			if selected.record != nil {
+				decision.CandidateID = selected.record.ID
+			}
 		} else if resolver.hasHistory(work.LogicalKey) {
 			decision.State = "stale"
 			decision.Reason = "previous output does not match current source, context, contract or prerequisites"
@@ -137,7 +172,8 @@ func (s *Service) plan(repo *manuscriptrepo.Repository, request Request) (Plan, 
 	request.Force = false
 	request.Goals = closure.Goals
 	requestData, _ := json.Marshal(request)
-	plan.RequestSignature = hashParts(PlanVersion, string(requestData), plan.SourceSignature, contextSignature, fmt.Sprint(evidenceLimit), fmt.Sprint(submissionLimit))
+	epochData, _ := json.Marshal(plan.SelectionRevisions)
+	plan.RequestSignature = hashParts(PlanVersion, string(requestData), plan.SourceSignature, contextSignature, fmt.Sprint(evidenceLimit), fmt.Sprint(submissionLimit), string(epochData))
 	return plan, nil
 }
 
@@ -174,19 +210,24 @@ func checkEvidenceBudget(c Contract, limit int) error {
 }
 
 func selectionSignature(deps []Dependency) string {
-	type identity struct{ LogicalKey, TaskID, Signature, PayloadHash string }
+	type identity struct {
+		LogicalKey, TaskID, Signature, PayloadHash string
+		CandidateID                                string `json:",omitempty"`
+	}
 	identities := make([]identity, 0, len(deps))
 	for _, dep := range deps {
-		identities = append(identities, identity{dep.LogicalKey, dep.TaskID, dep.Signature, dep.PayloadHash})
+		identities = append(identities, identity{dep.LogicalKey, dep.TaskID, dep.Signature, dep.PayloadHash, dep.CandidateID})
 	}
 	raw, _ := json.Marshal(identities)
 	return hashParts(string(raw))
 }
 
 type selectedResult struct {
-	task     manuscriptrepo.Task
-	contract Contract
-	payload  string
+	task              manuscriptrepo.Task
+	contract          Contract
+	payload           string
+	record            *candidate.Record
+	selectionRevision string
 }
 
 func (r *selectedResult) dependency() Dependency {
@@ -196,7 +237,13 @@ func (r *selectedResult) dependency() Dependency {
 	var value any
 	_ = json.Unmarshal([]byte(r.payload), &value)
 	payload, _ := json.Marshal(value)
-	return Dependency{LogicalKey: r.contract.LogicalKey, TaskID: r.task.ID, Signature: r.task.Signature, PayloadHash: hashParts(string(payload)), Payload: payload}
+	dep := Dependency{LogicalKey: r.contract.LogicalKey, TaskID: r.task.ID, Signature: r.task.Signature, PayloadHash: hashParts(string(payload)), Payload: payload}
+	if r.record != nil {
+		dep.CandidateID = r.record.ID
+		dep.SelectionRevision = r.selectionRevision
+		dep.PayloadHash = r.record.PayloadHash
+	}
+	return dep
 }
 
 type resultResolver struct {
@@ -209,9 +256,18 @@ type resultResolver struct {
 	cache            map[string]*selectedResult
 	visiting         map[string]bool
 	works            map[string]Work
+	published        bool
+	records          []candidate.Record
+	selections       []candidate.Selection
+	epochs           map[string]string
+	startEpochs      map[string]string
+	reviewEvents     []reviewlog.Event
 }
 
 func (s *Service) resolver(repo *manuscriptrepo.Repository, preferredRun, contextSignature string) (*resultResolver, error) {
+	return s.resolverMode(repo, preferredRun, contextSignature, true)
+}
+func (s *Service) resolverMode(repo *manuscriptrepo.Repository, preferredRun, contextSignature string, published bool) (*resultResolver, error) {
 	if contextSignature != "" {
 		current, err := authorcontext.Signature(s.Project.Dir)
 		if err != nil {
@@ -229,7 +285,40 @@ func (s *Service) resolver(repo *manuscriptrepo.Repository, preferredRun, contex
 	if err != nil {
 		return nil, err
 	}
-	return &resultResolver{service: s, repo: repo, inputs: inputs, contextSignature: contextSignature, preferredRun: preferredRun, results: results, cache: map[string]*selectedResult{}, visiting: map[string]bool{}, works: map[string]Work{}}, nil
+	records, err := candidate.Load(s.Project.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCompletedPublications(repo, records, results); err != nil {
+		return nil, err
+	}
+	selections, err := candidate.LoadSelections(s.Project.Dir)
+	if err != nil {
+		return nil, err
+	}
+	events, err := reviewlog.Load(s.Project.Path("reviews/decisions.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	epochs := map[string]string{}
+	for _, event := range selections {
+		epochs[event.LogicalKey] = event.ID
+	}
+	startEpochs := map[string]string{}
+	if preferredRun != "" {
+		status, err := repo.Status(preferredRun)
+		if err != nil {
+			return nil, err
+		}
+		var scope runScope
+		if err := json.Unmarshal([]byte(status.Run.ScopeJSON), &scope); err != nil {
+			return nil, err
+		}
+		if scope.SelectionRevisions != nil {
+			startEpochs = scope.SelectionRevisions
+		}
+	}
+	return &resultResolver{service: s, repo: repo, inputs: inputs, contextSignature: contextSignature, preferredRun: preferredRun, results: results, cache: map[string]*selectedResult{}, visiting: map[string]bool{}, works: map[string]Work{}, published: published, records: records, selections: selections, epochs: epochs, startEpochs: startEpochs, reviewEvents: events}, nil
 }
 
 func (r *resultResolver) work(key string) (Work, error) {
@@ -251,6 +340,9 @@ func (r *resultResolver) work(key string) (Work, error) {
 }
 
 func (r *resultResolver) selected(work Work) (*selectedResult, error) {
+	if r.published {
+		return r.selectedCandidate(work)
+	}
 	if result, ok := r.cache[work.LogicalKey]; ok {
 		return result, nil
 	}
@@ -286,8 +378,15 @@ func (r *resultResolver) selected(work Work) (*selectedResult, error) {
 	// A deliberate refresh consumes its own completed prerequisites. Outside
 	// that run, the first fresh result remains the effective task proposal;
 	// candidate alternatives and author selection are introduced in Phase 5B.
+	effective, revision, found, err := candidate.EffectiveState(r.records, r.selections, work.LogicalKey)
+	if err != nil {
+		return nil, err
+	}
 	for _, prefer := range []bool{true, false} {
 		for _, result := range r.results {
+			if found && revision != "" && result.Task.ID != effective.TaskID {
+				continue
+			}
 			if (result.Task.RunID == r.preferredRun) != prefer {
 				continue
 			}
@@ -338,6 +437,9 @@ func dependenciesEqual(a, b []Dependency) bool {
 	}
 	for i := range a {
 		if a[i].LogicalKey != b[i].LogicalKey || a[i].TaskID != b[i].TaskID || a[i].Signature != b[i].Signature || a[i].PayloadHash != b[i].PayloadHash || string(a[i].Payload) != string(b[i].Payload) {
+			return false
+		}
+		if a[i].CandidateID != b[i].CandidateID {
 			return false
 		}
 	}

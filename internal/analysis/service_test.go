@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/portable"
@@ -94,7 +95,11 @@ func TestServiceCompletesEveryGoalAndBindsPublishedPrerequisites(t *testing.T) {
 		c := task.Contract
 		for _, dep := range c.Dependencies {
 			previous, ok := accepted[dep.TaskID]
-			if !ok || dep.Signature == "" || dep.PayloadHash != hashParts(string(previous)) || !bytes.Equal(dep.Payload, previous) {
+			canonical, payloadHash, err := candidate.HashPayload(previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok || dep.Signature == "" || dep.CandidateID == "" || dep.PayloadHash != payloadHash || !bytes.Equal(dep.Payload, canonical) {
 				t.Fatalf("unbound or incorrect prerequisite: %#v", dep)
 			}
 		}

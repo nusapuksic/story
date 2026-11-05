@@ -1,6 +1,6 @@
 Story CLI Specification
 
-Version: 0.2 phase 5A
+Version: 0.2 phase 5B
 Status: normative implementation contract
 Implementation language: Go
 Primary purpose: Maintain a durable, local manuscript workspace and expose bounded evidence and explicit host-agent tasks without running inference.
@@ -23,10 +23,10 @@ The foundation includes clean Markdown import, durable paragraph/source
 history, explicit sync, v0.1 migration, recovery, backup, portable
 export/verification/restore, bounded manuscript evidence, and sequential
 host-agent task issuance, authorized author-context journals, revision-aware
-evidence paging, scoped dependency planning, and versioned task contracts.
-Candidate alternatives and selection, canonical result publication, and MCP
-transport remain follow-up work and are not available
-merely because an integration skill mentions them.
+evidence paging, scoped dependency planning, versioned task contracts, immutable
+candidate publication, and explicit selection with exact review binding. MCP
+transport remains follow-up work and is not available merely because an
+integration skill mentions it.
 
 ### Authority and layout
 
@@ -235,12 +235,95 @@ for correction. `tasks status` reports freshness without issuing work. Legacy
 generic tasks retain their original contract and are not silently upgraded to
 goal-specific validation.
 
-Completed validated task results can satisfy fresh prerequisites. Until Phase
-5B introduces canonical candidates and selection, the first fresh result for a
-logical output remains the reusable proposal; deliberate refresh history is
-retained. These results do not create canonical `model/` candidates or author
-acceptance. Candidate publication, alternatives/review binding, and selection
-remain Phase 5B work. `story ask` is retired; use evidence with the host agent.
+New plans use `story-plan-v2` and consume published candidates. Historical
+`story-plan-v1` contracts and generic runs retain their previous input/hash
+conventions; they remain inspectable and resumable. Completing an issued v1
+contract now also publishes its candidate. Previously completed v1 task results
+are retained without being silently promoted into new canonical candidates.
+`story ask` is retired; use evidence with the host agent.
+
+### Immutable candidates, review, and explicit selection
+
+`model/analysis-candidates.jsonl` is the canonical append-only journal of
+`story-candidate-v1` envelopes. Code assigns each `candidate-<ULID>` and optional
+parent, logical output key, run/task binding, versions, input signatures, timestamp,
+and hashes. Keys are `<goal>:<chapter-id>` for chapter-local outputs and
+`book-summary:book` for the complete manuscript. The payload is the full validated
+task result in canonical JSON, with citations and optional host provenance copied
+into the envelope. Its SHA-256 hash covers canonical bytes; a separate submission
+hash and original submission string retain exact-byte retry behavior. Host output
+cannot assign any envelope identifiers or publication destinations.
+
+Submission validates before atomically publishing an immutable candidate, then
+completes durable task state. A deliberate refresh uses a distinct task and
+retains an alternative beside the original; retries do not append duplicate
+candidates. If execution stops after the file commit, `tasks next`, compile
+resume/start, or the exact original submit retry replays the canonical publication
+into task state without republishing or rechecking current source freshness.
+Publication history remains valid even if the prose has since changed. Rebuilding
+the disposable index never rewrites candidate history. A missing canonical
+publication for a completed v2 task is an integrity error; Story never reconstructs
+canonical analysis silently from task payloads in SQLite.
+
+The first candidate for a logical output is the effective unreviewed proposal.
+Later publications stay alternatives until an explicit selection in
+`reviews/analysis-selections.jsonl` (`story-selection-v1`). Selection events bind
+the target ID/hash and the observed previous effective ID and selection revision.
+They change the effective proposal and never confer review acceptance. A running
+refresh may consume its own new prerequisites while its starting selection
+revision remains unchanged; a later explicit choice takes precedence. Changed
+consumed candidate identities stale only their dependents, and choosing the same
+already-consumed candidate does not invalidate work merely because a new event
+was recorded.
+
+```
+story analysis list [--kind <goal>] [--chapter <id>] [--key <logical-key>]
+story analysis show <candidate-id>
+story analysis compare <left-id> <right-id>
+story analysis select <candidate-id> [--base-hash <hash>] [--expected-candidate <id>] [--expected-revision <revision>]
+story review show candidate:<candidate-id>
+story review accept candidate:<candidate-id>
+```
+
+List returns bounded summaries (`--max-records`, default 20, maximum 1000;
+`--max-bytes`, default 1 MiB, maximum 32 MiB) with an optional `--cursor`.
+Show bounds the compact serialized view with `--max-bytes` at the same byte
+defaults/ceiling. Cursors pin filters, canonical publications, selection/review
+journals, manuscript state, and author context. Exact exhaustion emits no cursor;
+an oversized indivisible summary is reported without clipping. Comparison has a
+1 MiB compact JSON ceiling and deterministic field differences for payload,
+citations, contracts, signatures, provenance, review, selection, and freshness.
+It makes no quality judgment. List byte accounting covers compact summary
+records, excluding envelope metadata. Selection preconditions default to the
+currently observed state when omitted; supplied values must match exactly.
+
+Candidate review targets are `candidate:<candidate-id>` with a base hash bound
+to the exact immutable payload. Acceptance of A survives selecting B and never
+accepts B. All alternatives remain independently reviewable, including historical
+source revisions. Candidate payloads cannot be drafted/edited or superseded through
+legacy review editing; submit a new task alternative and explicitly select it.
+Review state and source freshness are separate: an accepted old candidate can
+remain accepted while its inputs are stale. Rejected or stale-review effective
+outputs are not usable prerequisites without another choice, undo, or an explicit
+refresh.
+
+Planning reports `selection_required` when an effective proposal cannot safely
+satisfy work but usable alternatives exist, or its review prevents reuse. It does
+not silently choose a newer or supposedly better candidate. Context returns only
+the effective canonical proposal as generated interpretation, with exact candidate
+ID, review status and checked freshness; fresh selected outputs satisfy the
+missing-analysis inventory. Direct retrieval callers without the application
+freshness checker receive `requires_freshness_check`. Empty or uncertain published
+results still do not establish manuscript absence.
+
+Legacy model/review records are available as read-only `legacy-<hash>` wrappers.
+IDs depend on relative origin, logical record identity and canonical payload hash,
+so reordering lines or rebuilding an index does not change them. Their original
+review decisions and corrections remain visible; revision freshness remains
+unknown and they do not automatically satisfy new task prerequisites. Doctor,
+rebuild, portable verification and restore validate the new journals; portable
+verification also binds publications to the reconstructed durable task/evidence
+history before installing a destination.
 
 Synchronization compares the complete semantic manuscript, including noncitable
 blocks, metadata and moves. A changed Markdown title that disagrees with its TOC
@@ -253,7 +336,7 @@ snapshot while retaining historical revisions and idempotent current retries.
 Legacy provider/Ollaya configuration is historical provenance only. It is not
 required or activated for v0.2. The v0.2 foundation deliberately excludes
 embedded OpenAI-compatible providers, Ollaya, model health checks, public/hosted
-MCP, autonomous scheduling, candidate selection,
+MCP, autonomous scheduling,
 collaboration, and automatic export synchronization.
 
 ---
