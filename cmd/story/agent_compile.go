@@ -1,190 +1,115 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/nusapuksic/story/internal/authorcontext"
-	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/analysis"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/retrieval"
-	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
-var analysisGoals = []string{
-	"scene-analysis", "chapter-summary", "book-summary", "character-map", "role-analysis", "semantic-review",
-}
-
 func runAgentCompile(goal, layer, chapterID string, all, plan bool, resume string, force bool) error {
-	return runAgentCompileWithContext(goal, layer, chapterID, all, plan, resume, force, false)
+	return runAgentCompileOptions(goal, layer, chapterID, all, plan, resume, force, false, false)
 }
 
-func runAgentCompileWithContext(goal, layer, chapterID string, all, plan bool, resume string, force, withAuthorContext bool) error {
-	p, err := openProject()
+func runAgentCompileWithContext(goal, layer, chapterID string, all, plan bool, resume string, force, authorContext bool) error {
+	return runAgentCompileOptions(goal, layer, chapterID, all, plan, resume, force, authorContext, false)
+}
+
+func runAgentCompileOptions(goal, layer, chapterID string, all, plan bool, resume string, force, authorContext, expandScope bool) error {
+	if resume != "" && (goal != "" || layer != "" || chapterID != "" || all || plan || force || authorContext || expandScope) {
+		return fmt.Errorf("--resume accepts only an explicit run ID; do not combine it with scope-selection flags")
+	}
+	goals, err := analysis.SelectGoals(goal, layer, all)
 	if err != nil {
 		return err
 	}
-	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
-	if err != nil {
-		return err
-	}
-	defer repo.Close()
-	if resume != "" {
-		if goal != "" || layer != "" || all || plan || chapterID != "" || force || withAuthorContext {
-			return fmt.Errorf("--resume only accepts an explicit run ID; do not combine it with scope-selection flags")
-		}
-		return emitNextTask(repo, resume)
-	}
-	goals, err := selectedGoals(goal, layer, all)
-	if err != nil {
-		if goal == "" && layer == "" && !all {
-			return printGoalCatalog()
-		}
-		return err
-	}
-	if len(goals) == 0 {
+	if len(goals) == 0 && resume == "" {
 		return printGoalCatalog()
 	}
-	if chapterID != "" && containsGoal(goals, "book-summary") && !all {
-		return fmt.Errorf("book-summary with --chapter requires explicit scope expansion; re-run with --all or select chapter-summary")
-	}
-	// Capture the author signature and issue work under the same mutation lock
-	// used by journal application. A plan remains a read-only preview.
-	if !plan {
-		release, err := reviewlog.LockProject(p.Dir)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
-	sourceSignature, err := manuscriptSignature(p)
+	service, err := openAnalysisService()
 	if err != nil {
 		return err
 	}
-	scopeData := map[string]any{"chapter_id": chapterID, "goals": goals}
-	contextSignature := ""
-	if withAuthorContext {
-		contextSignature, err = authorcontext.Signature(p.Dir)
+	if resume != "" {
+		task, err := service.Next(resume)
 		if err != nil {
 			return err
 		}
-		scopeData["context_signature"] = contextSignature
+		return emitTaskResult(service, resume, task)
 	}
-	scope, err := json.Marshal(scopeData)
-	if err != nil {
-		return err
-	}
-	tasks := make([]manuscriptrepo.TaskDefinition, 0, len(goals))
-	for _, g := range goals {
-		instruction := taskInstruction(g, chapterID, sourceSignature)
-		if contextSignature != "" {
-			instruction += " Retrieve author context separately with story context --basis both; author declarations are not manuscript proof. Input author-context signature: " + contextSignature + "."
-		}
-		tasks = append(tasks, manuscriptrepo.TaskDefinition{Signature: signature(g, string(scope), sourceSignature), Instruction: instruction})
-	}
+	request := analysis.Request{Goals: goals, ChapterID: chapterID, ExpandScope: expandScope, Force: force, AuthorContext: authorContext}
 	if plan {
-		return emitPlan(goals, chapterID, sourceSignature, tasks)
+		result, err := service.Plan(request)
+		if err != nil {
+			return err
+		}
+		return emitPlan(result)
 	}
-	requestSignature := signature(strings.Join(goals, ","), string(scope), sourceSignature)
-	if force {
-		// A force request is deliberately distinct while leaving previously
-		// validated candidates and their author decisions inspectable.
-		requestSignature = signature(requestSignature, "force", fmt.Sprintf("%d", len(tasks)))
-	}
-	run, created, err := repo.StartRun(manuscriptrepo.StartRunInput{RequestSignature: requestSignature, Goal: strings.Join(goals, ","), ScopeJSON: string(scope), SourceSignature: sourceSignature, Tasks: tasks})
+	result, err := service.Start(request)
 	if err != nil {
-		return err
-	}
-	if err := validateTaskContext(p.Dir, repo, run.ID); err != nil {
-		return err
-	}
-	task, err := repo.NextTask(run.ID)
-	if err != nil {
+		if errors.Is(err, analysis.ErrScopeExpansion) && flags.jsonOut {
+			if outputErr := printJSON(result.Plan); outputErr != nil {
+				return outputErr
+			}
+		}
 		return err
 	}
 	if flags.jsonOut {
-		return printJSON(map[string]any{"run": run, "created": created, "next_task": task})
+		return printJSON(result)
 	}
-	if created {
-		info("Prepared host-agent run %s (%s).", run.ID, run.Goal)
+	if result.Created {
+		info("Prepared host-agent run %s (%s).", result.Run.ID, result.Run.Goal)
 	} else {
-		info("Reusing matching host-agent run %s (%s).", run.ID, run.Goal)
+		info("Reusing matching host-agent run %s (%s).", result.Run.ID, result.Run.Goal)
 	}
-	return emitTaskResult(repo, run.ID, task)
+	return emitTaskResult(service, result.Run.ID, result.NextTask)
 }
 
-func selectedGoals(goal, layer string, all bool) ([]string, error) {
-	if all && (goal != "" || layer != "") {
-		return nil, errors.New("--all cannot be combined with --goal or --layer")
+func openAnalysisService() (*analysis.Service, error) {
+	p, err := openProject()
+	if err != nil {
+		return nil, err
 	}
-	if all {
-		return append([]string(nil), analysisGoals...), nil
-	}
-	if goal != "" {
-		if !containsGoal(analysisGoals, goal) {
-			return nil, fmt.Errorf("unknown goal %q; choose one of: %s", goal, strings.Join(analysisGoals, ", "))
-		}
-		return []string{goal}, nil
-	}
-	if layer != "" {
-		mapping := map[string]string{
-			"scenes": "scene-analysis", "scene-cards": "scene-analysis", "summaries": "chapter-summary",
-			"entities": "character-map", "character-identities": "character-map", "principals": "role-analysis", "verification": "semantic-review",
-		}
-		mapped, ok := mapping[layer]
-		if !ok {
-			return nil, fmt.Errorf("unsupported analysis layer %q", layer)
-		}
-		return []string{mapped}, nil
-	}
-	return nil, nil
+	return analysis.New(p), nil
 }
 
 func printGoalCatalog() error {
+	goals := analysis.Goals()
 	if flags.jsonOut {
-		return printJSON(map[string]any{"goals": analysisGoals, "hint": "choose --goal, --layer, or --all; add --plan to preview without creating a run"})
+		return printJSON(map[string]any{"goals": goals, "hint": "choose --goal, --layer, or --all; add --plan to preview without creating a run"})
 	}
 	info("Choose analysis work with --goal, --layer, or --all:")
-	for _, goal := range analysisGoals {
+	for _, goal := range goals {
 		info("  %s", goal)
 	}
 	info("Use 'story compile --plan --goal <goal> [--chapter <id>]' to preview dependencies.")
 	return nil
 }
 
-func emitPlan(goals []string, chapterID, sourceSignature string, tasks []manuscriptrepo.TaskDefinition) error {
+func emitPlan(plan analysis.Plan) error {
 	if flags.jsonOut {
-		return printJSON(map[string]any{"goals": goals, "chapter_id": chapterID, "source_signature": sourceSignature, "tasks": tasks, "mutating": false, "required_scope_expansion": nil})
+		return printJSON(plan)
 	}
-	info("Plan (no run created): goals=%s chapter=%s", strings.Join(goals, ", "), chapterID)
-	for index, task := range tasks {
-		info("  %d. %s", index+1, task.Instruction)
+	info("Plan (no run created): goals=%s scope=%s", strings.Join(plan.Goals, ", "), strings.Join(plan.SearchedChapterScope, ", "))
+	if plan.RequiredScopeExpansion != nil {
+		info("Scope expansion required: %s", plan.RequiredScopeExpansion.Reason)
+		info("Required chapters: %s", strings.Join(plan.RequiredScopeExpansion.RequiredChapterIDs, ", "))
+		return nil
+	}
+	for _, output := range plan.Outputs {
+		info("  %s: %s (%s)", output.LogicalKey, output.State, output.Reason)
+	}
+	for index, task := range plan.Tasks {
+		info("  Task %d: %s", index+1, task.LogicalKey)
 	}
 	return nil
 }
 
-func emitNextTask(repo *manuscriptrepo.Repository, runID string) error {
-	release, err := reviewlog.LockProject(flags.projectDir)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := validateTaskContext(flags.projectDir, repo, runID); err != nil {
-		return err
-	}
-	task, err := repo.NextTask(runID)
-	if err != nil {
-		return err
-	}
-	return emitTaskResult(repo, runID, task)
-}
-
-func emitTaskResult(repo *manuscriptrepo.Repository, runID string, task *manuscriptrepo.Task) error {
-	status, err := repo.Status(runID)
+func emitTaskResult(service *analysis.Service, runID string, task *analysis.TaskView) error {
+	status, err := service.Status(runID)
 	if err != nil {
 		return err
 	}
@@ -197,36 +122,13 @@ func emitTaskResult(repo *manuscriptrepo.Repository, runID string, task *manuscr
 	}
 	info("Run %s needs host-agent submission for task %s:", runID, task.ID)
 	info("%s", task.Instruction)
-	info("Submit a schema-valid JSON result with: story tasks submit %s --file result.json", task.ID)
+	if task.Contract != nil {
+		info("Use --json to retrieve the full response schema, exact evidence window, and prerequisite results.")
+	}
+	info("Submit JSON with: story tasks submit %s --file result.json", task.ID)
 	return nil
 }
 
-func taskInstruction(goal, chapterID, sourceSignature string) string {
-	scope := "the complete requested scope"
-	if chapterID != "" {
-		scope = "chapter " + chapterID
-	}
-	return fmt.Sprintf("Perform %s for %s. Retrieve evidence first with story context; distinguish manuscript evidence from author context, retain uncertainty, and return JSON with citations. Input source signature: %s.", goal, scope, sourceSignature)
-}
-
-func manuscriptSignature(p *project.Project) (string, error) {
-	return retrieval.SourceSignature(p)
-}
-
-func signature(parts ...string) string {
-	h := sha256.New()
-	for _, part := range parts {
-		h.Write([]byte(part))
-		h.Write([]byte{0})
-	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
-}
-
-func containsGoal(goals []string, goal string) bool {
-	for _, candidate := range goals {
-		if candidate == goal {
-			return true
-		}
-	}
-	return false
-}
+// Context has a whole-project signature; issued analysis contracts additionally
+// provide a scoped signature so unrelated chapter edits need not stale work.
+func manuscriptSignature(p *project.Project) (string, error) { return retrieval.SourceSignature(p) }

@@ -42,7 +42,8 @@ type Config struct {
 // TaskConfig controls bounded host-agent task preparation without identifying
 // or configuring the host's model.
 type TaskConfig struct {
-	EvidenceLimitBytes int `toml:"evidence_limit_bytes"`
+	EvidenceLimitBytes   int `toml:"evidence_limit_bytes"`
+	SubmissionLimitBytes int `toml:"submission_limit_bytes"`
 }
 
 // ManuscriptConfig configures canonical manuscript handling.
@@ -212,7 +213,7 @@ func Default(projectID, title, language string) Config {
 		}},
 		Decision: DecisionConfig{BaseURL: "http://127.0.0.1:11435", EnglishModel: "laya:en", MultilingualModel: "laya:multilingual", RequestTimeoutSeconds: 60},
 		Ask:      AskConfig{ContextWindowTokens: DefaultAskContextWindowTokens, OutputReserveTokens: DefaultAskOutputReserveTokens},
-		Task:     TaskConfig{EvidenceLimitBytes: 96 * 1024},
+		Task:     TaskConfig{EvidenceLimitBytes: 96 * 1024, SubmissionLimitBytes: 256 * 1024},
 	}
 }
 
@@ -240,6 +241,9 @@ func (c Config) Validate() error {
 	if c.Version == 2 {
 		if c.Task.EvidenceLimitBytes < 0 {
 			return fmt.Errorf("task.evidence_limit_bytes must be non-negative")
+		}
+		if c.Task.SubmissionLimitBytes < 0 || c.Task.SubmissionLimitBytes > 256*1024 {
+			return fmt.Errorf("task.submission_limit_bytes must be between 0 and 262144 (0 uses the default)")
 		}
 		return nil
 	}

@@ -34,7 +34,7 @@ func (r *Repository) EvidenceSnapshot() ([]EvidenceChapter, []ParagraphReference
 		return nil, nil, err
 	}
 	defer tx.Rollback()
-	const current = `WITH latest_sync AS (SELECT id FROM sync_runs WHERE status = 'committed' ORDER BY committed_at DESC, id DESC LIMIT 1), current AS (
+	const current = `WITH latest_sync AS (SELECT id FROM sync_runs WHERE status = 'committed' ORDER BY ` + currentSyncOrder + ` LIMIT 1), current AS (
 	 SELECT cr.chapter_id, cr.ordinal, cr.title, cr.file, cr.source_revision_id FROM chapter_revisions cr
 	 WHERE (EXISTS (SELECT 1 FROM latest_sync) AND EXISTS (SELECT 1 FROM sync_run_chapters sc JOIN latest_sync ls ON sc.sync_run_id = ls.id WHERE sc.chapter_id = cr.chapter_id AND sc.source_revision_id = cr.source_revision_id))
 	 OR (NOT EXISTS (SELECT 1 FROM latest_sync) AND cr.id = (SELECT cr2.id FROM chapter_revisions cr2 WHERE cr2.chapter_id = cr.chapter_id ORDER BY cr2.created_at DESC, cr2.id DESC LIMIT 1) AND EXISTS (SELECT 1 FROM chapters c WHERE c.id = cr.chapter_id AND c.retired_at IS NULL))

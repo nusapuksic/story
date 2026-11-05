@@ -2,12 +2,15 @@ package portable
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 )
@@ -129,7 +132,8 @@ func TestPortableJSONLPreservesIssuedTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _, err := repo.StartRun(manuscriptrepo.StartRunInput{RequestSignature: "request", Goal: "scene-analysis", ScopeJSON: `{}`, SourceSignature: "source", Tasks: []manuscriptrepo.TaskDefinition{{Signature: "task", Instruction: "work"}}})
+	contract := `{"version":"analysis-task-v1","goal":"scene-analysis"}`
+	run, _, err := repo.StartRun(manuscriptrepo.StartRunInput{RequestSignature: "request", Goal: "scene-analysis", ScopeJSON: `{}`, SourceSignature: "source", PlanVersion: "analysis-plan-v1", Tasks: []manuscriptrepo.TaskDefinition{{Signature: "task", Instruction: "work", ContractJSON: contract}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +159,188 @@ func TestPortableJSONLPreservesIssuedTasks(t *testing.T) {
 	status, err := repo.Status(run.ID)
 	if err != nil || status.TaskCounts.Issued != 1 {
 		t.Fatalf("restored task status = %#v, %v", status, err)
+	}
+	if status.Run.PlanVersion != "analysis-plan-v1" {
+		t.Fatalf("restored plan version = %q", status.Run.PlanVersion)
+	}
+	task, err := repo.NextTask(run.ID)
+	if err != nil || task == nil || task.ContractJSON != contract || task.Signature != "task" {
+		t.Fatalf("restored contract = %#v, %v", task, err)
+	}
+}
+
+func TestRestoreOlderV1ExportDefaultsLegacyTaskFields(t *testing.T) {
+	p, err := project.Init(filepath.Join(t.TempDir(), "source"), project.InitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := repo.StartRun(manuscriptrepo.StartRunInput{RequestSignature: "request", Goal: "scene-analysis", ScopeJSON: `{}`, SourceSignature: "source", Tasks: []manuscriptrepo.TaskDefinition{{Signature: "task", Instruction: "legacy work"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := repo.NextTask(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapter := &manuscript.Chapter{ID: "ch-0001", Order: 1, Title: "Legacy", File: "chapters/ch-0001.md", SourceKey: "legacy.md", Blocks: []manuscript.Block{{Type: manuscript.BlockParagraph, ParagraphID: "p-legacy", Text: "Legacy prose."}}}
+	if err := manuscript.WriteChapter(p.Path(project.ManuscriptDir), chapter); err != nil {
+		t.Fatal(err)
+	}
+	if err := manuscript.SaveTOC(p.Path(project.TOCPath), manuscript.TOC{Version: 1, Chapters: []manuscript.TOCEntry{{ID: chapter.ID, Order: chapter.Order, Title: chapter.Title, File: chapter.File, SourceKey: chapter.SourceKey}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CommitSync(manuscriptrepo.SyncInput{Signature: "legacy-sync-content", MatchingPolicyVersion: "test", Chapters: []*manuscript.Chapter{chapter}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(t.TempDir(), "export")
+	manifest, err := Export(p, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, filepath.FromSlash(durableJSONLPath))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var old bytes.Buffer
+	encoder := json.NewEncoder(&old)
+	for {
+		var record durableRecord
+		if err := decoder.Decode(&record); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if record.Table == "analysis_runs" {
+			delete(record.Row, "plan_version")
+		}
+		if record.Table == "analysis_tasks" {
+			delete(record.Row, "contract_json")
+		}
+		if record.Table == "sync_runs" {
+			delete(record.Row, "content_signature")
+		}
+		if err := encoder.Encode(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, old.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Files[durableJSONLPath], err = fileHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Format = LegacyFormatVersion
+	if err := writeManifest(directory, manifest); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Restore(directory, filepath.Join(t.TempDir(), "restored"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err = manuscriptrepo.Open(restored.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if signature, err := repo.CurrentSignature(); err != nil || signature != "legacy-sync-content" {
+		t.Fatalf("restored legacy sync content signature: %q %v", signature, err)
+	}
+	status, err := repo.Status(run.ID)
+	if err != nil || status.Run.PlanVersion != manuscriptrepo.LegacyPlanVersion {
+		t.Fatalf("legacy run: %#v %v", status, err)
+	}
+	task, err := repo.NextTask(run.ID)
+	if err != nil || task == nil || task.ID != issued.ID || task.ContractJSON != "" || task.Signature != issued.Signature {
+		t.Fatalf("legacy task: %#v %v", task, err)
+	}
+	if err := repo.Submit(task.ID, "key", `{"outcome":"ambiguous"}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyEnforcesPortableTaskFormatBoundary(t *testing.T) {
+	for _, scenario := range []string{"v2-missing-plan", "v2-missing-contract", "v1-modern-plan", "v1-contract"} {
+		t.Run(scenario, func(t *testing.T) {
+			p, err := project.Init(filepath.Join(t.TempDir(), "source"), project.InitOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = repo.StartRun(manuscriptrepo.StartRunInput{RequestSignature: "request", Goal: "scene-analysis", ScopeJSON: `{}`, SourceSignature: "source", PlanVersion: "analysis-plan-v1", Tasks: []manuscriptrepo.TaskDefinition{{Signature: "task", Instruction: "work", ContractJSON: `{}`}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.Close(); err != nil {
+				t.Fatal(err)
+			}
+			directory := filepath.Join(t.TempDir(), "export")
+			manifest, err := Export(p, directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(directory, filepath.FromSlash(durableJSONLPath))
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.UseNumber()
+			var changed bytes.Buffer
+			encoder := json.NewEncoder(&changed)
+			for {
+				var record durableRecord
+				if err := decoder.Decode(&record); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "v2-missing-plan" && record.Table == "analysis_runs" {
+					delete(record.Row, "plan_version")
+				}
+				if scenario == "v2-missing-contract" && record.Table == "analysis_tasks" {
+					delete(record.Row, "contract_json")
+				}
+				if scenario == "v1-modern-plan" && record.Table == "analysis_tasks" {
+					record.Row["contract_json"] = ""
+				}
+				if scenario == "v1-contract" && record.Table == "analysis_runs" {
+					record.Row["plan_version"] = manuscriptrepo.LegacyPlanVersion
+				}
+				if err := encoder.Encode(record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, changed.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			manifest.Files[durableJSONLPath], err = fileHash(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "v1-modern-plan" || scenario == "v1-contract" {
+				manifest.Format = LegacyFormatVersion
+			}
+			if err := writeManifest(directory, manifest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(directory); !errors.Is(err, ErrInvalidExport) {
+				t.Fatalf("Verify = %v, want invalid export", err)
+			}
+		})
 	}
 }
 

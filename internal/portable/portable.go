@@ -27,7 +27,10 @@ import (
 	"github.com/nusapuksic/story/internal/store"
 )
 
-const FormatVersion = "story-portable-v1"
+const (
+	FormatVersion       = "story-portable-v2"
+	LegacyFormatVersion = "story-portable-v1"
+)
 const durableJSONLPath = "durable/database.jsonl"
 
 // Manifest is intentionally small and deterministic.  File content, rather
@@ -99,7 +102,7 @@ func Verify(directory string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	if manifest.Format != FormatVersion || manifest.ProjectID == "" || manifest.StorageFormat == "" {
+	if (manifest.Format != FormatVersion && manifest.Format != LegacyFormatVersion) || manifest.ProjectID == "" || manifest.StorageFormat == "" {
 		return Manifest{}, fmt.Errorf("verify export: %w: unsupported or incomplete manifest", ErrInvalidExport)
 	}
 	if len(manifest.Files) == 0 {
@@ -126,7 +129,7 @@ func Verify(directory string) (Manifest, error) {
 	if err := authorcontext.Validate(directory); err != nil {
 		return Manifest{}, fmt.Errorf("verify export: %w: author context: %v", ErrInvalidExport, err)
 	}
-	metadata, counts, err := validateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), manifest.ProjectID, manifest.StorageFormat)
+	metadata, counts, err := validateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), manifest.ProjectID, manifest.StorageFormat, manifest.Format)
 	if err != nil || metadata.ProjectID != manifest.ProjectID || metadata.StorageFormat != manifest.StorageFormat || !equalCounts(counts, manifest.Counts) {
 		if err != nil {
 			return Manifest{}, fmt.Errorf("verify durable JSONL: %w", err)
@@ -162,7 +165,7 @@ func Restore(directory, into string) (*project.Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open restored project: %w", err)
 	}
-	metadata, err := hydrateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), p.Path(project.StoryDBPath), manifest.ProjectID, manifest.StorageFormat)
+	metadata, err := hydrateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), p.Path(project.StoryDBPath), manifest.ProjectID, manifest.StorageFormat, manifest.Format)
 	if err != nil {
 		return nil, err
 	}
@@ -192,10 +195,10 @@ var durableTables = []tableSpec{
 	{"paragraphs", []string{"id", "created_at", "retired_at"}, "id"},
 	{"paragraph_revisions", []string{"id", "paragraph_id", "text", "text_hash", "block_type", "created_at"}, "id"},
 	{"block_occurrences", []string{"source_revision_id", "chapter_id", "ordinal", "block_type", "paragraph_id", "paragraph_revision_id", "byte_start", "byte_end", "line_start", "line_end", "text"}, "source_revision_id, chapter_id, ordinal"},
-	{"analysis_runs", []string{"id", "request_signature", "goal", "scope_json", "source_signature", "status", "created_at", "updated_at"}, "id"},
-	{"analysis_tasks", []string{"id", "run_id", "ordinal", "task_signature", "instruction", "status", "created_at", "updated_at", "issued_at", "completed_at"}, "id"},
+	{"analysis_runs", []string{"id", "request_signature", "goal", "scope_json", "source_signature", "status", "created_at", "updated_at", "plan_version"}, "id"},
+	{"analysis_tasks", []string{"id", "run_id", "ordinal", "task_signature", "instruction", "status", "created_at", "updated_at", "issued_at", "completed_at", "contract_json"}, "id"},
 	{"task_submissions", []string{"task_id", "submission_signature", "payload_json", "submitted_at"}, "task_id, submission_signature"},
-	{"sync_runs", []string{"id", "input_signature", "matching_policy_version", "status", "summary_json", "created_at", "committed_at"}, "id"},
+	{"sync_runs", []string{"id", "input_signature", "matching_policy_version", "status", "summary_json", "created_at", "committed_at", "content_signature"}, "id"},
 	{"sync_run_chapters", []string{"sync_run_id", "chapter_id", "source_revision_id"}, "sync_run_id, chapter_id"},
 }
 
@@ -261,7 +264,7 @@ func dumpDurable(databasePath, outputPath string) (map[string]int, error) {
 	return counts, nil
 }
 
-func decodeDurable(path string) (map[string][]map[string]any, map[string]int, error) {
+func decodeDurable(path, format string) (map[string][]map[string]any, map[string]int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
@@ -284,14 +287,41 @@ func decodeDurable(path string) (map[string][]map[string]any, map[string]int, er
 		if !allowed[record.Table] || record.Row == nil {
 			return nil, nil, fmt.Errorf("%w: unknown or invalid durable record", ErrInvalidExport)
 		}
+		if format == LegacyFormatVersion {
+			// A v1 reader cannot enforce modern contracts. Only historical
+			// generic records may use the legacy format label.
+			if record.Table == "analysis_runs" {
+				if version, exists := record.Row["plan_version"]; exists && version != manuscriptrepo.LegacyPlanVersion {
+					return nil, nil, fmt.Errorf("%w: v1 export contains a modern plan", ErrInvalidExport)
+				}
+				record.Row["plan_version"] = manuscriptrepo.LegacyPlanVersion
+			}
+			if record.Table == "analysis_tasks" {
+				if contract, exists := record.Row["contract_json"]; exists && contract != "" {
+					return nil, nil, fmt.Errorf("%w: v1 export contains a task contract", ErrInvalidExport)
+				}
+				record.Row["contract_json"] = ""
+			}
+			if record.Table == "sync_runs" {
+				if content, exists := record.Row["content_signature"]; !exists {
+					record.Row["content_signature"] = record.Row["input_signature"]
+				} else {
+					contentString, contentOK := content.(string)
+					operationString, operationOK := record.Row["input_signature"].(string)
+					if !contentOK || !operationOK || contentString != operationString {
+						return nil, nil, fmt.Errorf("%w: v1 export contains a modern synchronization transition", ErrInvalidExport)
+					}
+				}
+			}
+		}
 		records[record.Table] = append(records[record.Table], record.Row)
 		counts[record.Table]++
 	}
 	return records, counts, nil
 }
 
-func hydrateDurable(jsonlPath, databasePath, projectID, storageFormat string) (manuscriptrepo.ProjectMetadata, error) {
-	records, _, err := decodeDurable(jsonlPath)
+func hydrateDurable(jsonlPath, databasePath, projectID, storageFormat, format string) (manuscriptrepo.ProjectMetadata, error) {
+	records, _, err := decodeDurable(jsonlPath, format)
 	if err != nil {
 		return manuscriptrepo.ProjectMetadata{}, err
 	}
@@ -360,6 +390,22 @@ func valuesFor(spec tableSpec, row map[string]any) ([]any, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: %s missing %s", ErrInvalidExport, spec.name, column)
 		}
+		if spec.name == "analysis_runs" && column == "plan_version" {
+			if version, ok := value.(string); !ok || strings.TrimSpace(version) == "" {
+				return nil, fmt.Errorf("%w: invalid analysis plan version", ErrInvalidExport)
+			}
+		}
+		if spec.name == "analysis_tasks" && column == "contract_json" {
+			contract, ok := value.(string)
+			if !ok || (contract != "" && !json.Valid([]byte(contract))) {
+				return nil, fmt.Errorf("%w: invalid analysis task contract", ErrInvalidExport)
+			}
+		}
+		if spec.name == "sync_runs" && column == "content_signature" {
+			if signature, ok := value.(string); !ok || strings.TrimSpace(signature) == "" {
+				return nil, fmt.Errorf("%w: invalid synchronization content signature", ErrInvalidExport)
+			}
+		}
 		if value == nil {
 			values[i] = nil
 			continue
@@ -389,8 +435,8 @@ func valuesFor(spec tableSpec, row map[string]any) ([]any, error) {
 	return values, nil
 }
 
-func validateDurable(jsonlPath, projectID, storageFormat string) (manuscriptrepo.ProjectMetadata, map[string]int, error) {
-	_, counts, err := decodeDurable(jsonlPath)
+func validateDurable(jsonlPath, projectID, storageFormat, format string) (manuscriptrepo.ProjectMetadata, map[string]int, error) {
+	_, counts, err := decodeDurable(jsonlPath, format)
 	if err != nil {
 		return manuscriptrepo.ProjectMetadata{}, nil, err
 	}
@@ -399,7 +445,7 @@ func validateDurable(jsonlPath, projectID, storageFormat string) (manuscriptrepo
 		return manuscriptrepo.ProjectMetadata{}, nil, err
 	}
 	defer os.RemoveAll(temporary)
-	metadata, err := hydrateDurable(jsonlPath, filepath.Join(temporary, project.StoryDBPath), projectID, storageFormat)
+	metadata, err := hydrateDurable(jsonlPath, filepath.Join(temporary, project.StoryDBPath), projectID, storageFormat, format)
 	return metadata, counts, err
 }
 

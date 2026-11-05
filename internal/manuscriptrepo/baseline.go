@@ -92,7 +92,7 @@ func (r *Repository) CurrentChapters() ([]*manuscript.Chapter, error) {
 	// authoritative current-snapshot pointer. Older import baselines predate
 	// that journal and retain the legacy query as a compatibility fallback.
 	var runID string
-	err := r.db.QueryRow(`SELECT id FROM sync_runs WHERE status = 'committed' ORDER BY committed_at DESC, id DESC LIMIT 1`).Scan(&runID)
+	err := r.db.QueryRow(`SELECT id FROM sync_runs WHERE status = 'committed' ORDER BY ` + currentSyncOrder + ` LIMIT 1`).Scan(&runID)
 	if err == nil {
 		return r.chaptersForSyncRun(runID)
 	}

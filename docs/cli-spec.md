@@ -1,6 +1,6 @@
 Story CLI Specification
 
-Version: 0.2 phase 4
+Version: 0.2 phase 5A
 Status: normative implementation contract
 Implementation language: Go
 Primary purpose: Maintain a durable, local manuscript workspace and expose bounded evidence and explicit host-agent tasks without running inference.
@@ -22,9 +22,10 @@ model server, or invoke host-model sampling.
 The foundation includes clean Markdown import, durable paragraph/source
 history, explicit sync, v0.1 migration, recovery, backup, portable
 export/verification/restore, bounded manuscript evidence, and sequential
-host-agent task issuance, authorized author-context journals, and revision-aware
-evidence paging. Candidate alternatives and selection, dependency-aware result
-publication, and MCP transport remain follow-up work and are not available
+host-agent task issuance, authorized author-context journals, revision-aware
+evidence paging, scoped dependency planning, and versioned task contracts.
+Candidate alternatives and selection, canonical result publication, and MCP
+transport remain follow-up work and are not available
 merely because an integration skill mentions them.
 
 ### Authority and layout
@@ -150,20 +151,39 @@ verification validate the entire journal. Operational backup preserves its bytes
 even when recovery from corruption is needed.
 
 ```
-story compile --plan --goal <goal> [--chapter <id>]
-story compile --goal <goal> [--chapter <id>] [--author-context]
+story compile --plan --goal <goal> [--chapter <id>] [--author-context] [--expand-scope]
+story compile --goal <goal> [--chapter <id>] [--author-context] [--expand-scope] [--force]
 story compile --resume <run-id>
 story tasks next <run-id>
-story tasks submit <task-id> --file <result.json>
+story tasks submit <task-id> --file <result.json> [--key <idempotency-key>]
 story tasks status <run-id>
 story tasks cancel <run-id>
 ```
 
-Supported goals are `scene-analysis`, `chapter-summary`, `book-summary`,
-`character-map`, `role-analysis`, and `semantic-review`. Plain `compile` lists
-them; `--plan` does not mutate. Repeated matching requests reuse their run, and
-at most one task per run is issued. Story has no workers, timers, leases,
-background queues, or parallel task execution.
+The fixed registry computes the minimum closure in deterministic dependency order:
+
+| Goal | Scope | Prerequisites |
+| --- | --- | --- |
+| `scene-analysis` | One task per requested chapter | None |
+| `chapter-summary` | One task per requested chapter | That chapter's scene analysis |
+| `book-summary` | Complete manuscript | Every chapter summary |
+| `character-map` | One task per requested chapter | That chapter's scene analysis |
+| `role-analysis` | One task per requested chapter | That chapter's character map and summary |
+| `semantic-review` | One task per requested chapter | That chapter's summary and role analysis |
+
+Plain `compile` lists goals; `--plan` creates no run or task. A plan reports each
+logical output as `fresh`, `missing`, `stale`, or explicit `refresh`, and lists
+only required new tasks. A chapter-restricted book goal whose scope is narrower
+than the manuscript returns `required_scope_expansion` and no tasks until
+`--expand-scope` explicitly permits the complete manuscript, including with
+`--all`. A one-chapter manuscript needs no expansion. Local goals keep their requested
+chapter scope. Selectors `--goal`, `--layer`, and `--all` are mutually exclusive.
+
+Matching requests resume their run even after partial progress. Every `--force`
+start creates a distinct refresh run for the closure without deleting history;
+its completed prerequisites feed later tasks in that run. At most one task per
+run is issued. Submission never issues the next task automatically. Story has
+no workers, timers, leases, background queues, or parallel task execution.
 
 `--author-context` binds a new run to the exact current journal signature and
 instructs the host to retrieve declarations separately. A later journal change
@@ -171,12 +191,62 @@ prevents issuing or submitting unfinished work from that run; re-plan explicitly
 Manuscript-only and legacy runs carry no author-context dependency. Identical
 retries of completed submissions preserve their original idempotent behavior.
 
-The host retrieves evidence and submits JSON. The foundation validates a
-generic outcome and paragraph citations, preserves idempotent retries, and
-records task state. It does not yet publish candidates to `model/`, resolve
-dependencies, select alternatives, or provide author-context semantics. Invalid
-submissions leave the task available for correction. `story ask` is retired;
-use evidence with the host agent instead.
+Each new issued task includes `contract` (`story-task-v1`), instruction version
+`story-analysis-v1`, a goal-specific bounded `response_schema`, exact allowed
+paragraph/revision/source triples, scoped source/context/selected-prerequisite
+signatures, and the bound prerequisite payloads. Ready tasks may contain pending
+prerequisite keys; code freezes their exact IDs, signatures, and canonical payload
+hashes before issuance. Issued contracts are immutable. Task source signatures
+cover the selected chapter(s), TOC metadata, parse policy, and paragraph revisions;
+they differ from `context`'s whole-project signature. An unrelated chapter edit
+or sync does not invalidate local work. Historical source-occurrence references
+remain valid when the corresponding paragraph revision is unchanged.
+
+The host submits a `story-task-result-v1` object with `kind`, `outcome`,
+`citations`, and goal-specific `payload`; optional `executor` provenance may
+identify host/name/version/model but no model is required or inferred. Payloads
+are `scenes`, summary plus cited `claims`, `characters`, `roles`, or `findings`,
+as specified by the issued schema. Concrete rows cite permitted exact revisions
+and list those same citations at the top level. Supported scene ranges cover
+the complete issued window contiguously in paragraph order. Uncertain outcomes
+may preserve gaps. Story checks structure and references, not literary truth.
+
+For example, an explicit unknown chapter summary can use:
+
+```json
+{"version":"story-task-result-v1","kind":"chapter-summary","outcome":"insufficient_evidence","citations":[],"payload":{"summary":"","claims":[]}}
+```
+
+Submissions reject unknown fields, duplicate JSON keys, invalid UTF-8, invented
+IDs, wrong goal/version, out-of-window or unresolved historical references,
+oversized values, and stale source/context/prerequisite signatures before state
+advances. `task.submission_limit_bytes` defaults to 256 KiB and can be lowered;
+arrays contain at most 256 result items, and individual text fields at most
+16 KiB. Evidence windows plus prerequisite payloads obey
+`task.evidence_limit_bytes` (96 KiB default, configurable to 16 MiB), with at
+most 4096 evidence references. A scope that exceeds this budget fails explicitly
+instead of silently clipping evidence. Contracts include schema/metadata overhead
+beyond that evidence budget. All mutations use the same provider-free service.
+
+Identical submissions with the same key are idempotent even after inputs change;
+a same-key different-byte payload is a conflict. Without `--key`, Story derives
+one from task ID and exact bytes. Invalid submissions leave issued work available
+for correction. `tasks status` reports freshness without issuing work. Legacy
+generic tasks retain their original contract and are not silently upgraded to
+goal-specific validation.
+
+Completed validated task results can satisfy fresh prerequisites. Until Phase
+5B introduces canonical candidates and selection, the first fresh result for a
+logical output remains the reusable proposal; deliberate refresh history is
+retained. These results do not create canonical `model/` candidates or author
+acceptance. Candidate publication, alternatives/review binding, and selection
+remain Phase 5B work. `story ask` is retired; use evidence with the host agent.
+
+Synchronization compares the complete semantic manuscript, including noncitable
+blocks, metadata and moves. A changed Markdown title that disagrees with its TOC
+title requires explicit alignment; inconsistent TOC entry/order values also fail
+with an actionable conflict. Reverting to an earlier source records a new current
+snapshot while retaining historical revisions and idempotent current retries.
 
 ### Compatibility and non-goals
 

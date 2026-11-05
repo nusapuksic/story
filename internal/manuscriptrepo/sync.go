@@ -1,6 +1,7 @@
 package manuscriptrepo
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,10 @@ import (
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
 )
+
+// Timestamps are UTC RFC3339Nano, whose fractional seconds have variable
+// width. Compare the fraction numerically so .1Z sorts before .11Z.
+const currentSyncOrder = `substr(committed_at, 1, 19) DESC, CAST(substr(committed_at, 20) AS REAL) DESC, id DESC`
 
 // SyncInput is a fully reconciled manuscript snapshot. Callers must assign an
 // existing paragraph ID only when their matching policy has established that
@@ -32,7 +37,7 @@ type SyncResult struct {
 // snapshot, or an empty string for the import baseline.
 func (r *Repository) CurrentSignature() (string, error) {
 	var signature string
-	err := r.db.QueryRow(`SELECT input_signature FROM sync_runs WHERE status = 'committed' ORDER BY committed_at DESC, id DESC LIMIT 1`).Scan(&signature)
+	err := r.db.QueryRow(`SELECT COALESCE(NULLIF(content_signature, ''), input_signature) FROM sync_runs WHERE status = 'committed' ORDER BY ` + currentSyncOrder + ` LIMIT 1`).Scan(&signature)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -59,21 +64,33 @@ func (r *Repository) CommitSync(input SyncInput) (SyncResult, error) {
 	}
 	defer tx.Rollback()
 
-	var previousRun string
-	err = tx.QueryRow(`SELECT id FROM sync_runs WHERE input_signature = ? AND status = 'committed'`, input.Signature).Scan(&previousRun)
-	if err == nil {
+	var previousRun, previousContent string
+	err = tx.QueryRow(`SELECT id, COALESCE(NULLIF(content_signature, ''), input_signature) FROM sync_runs WHERE status = 'committed' ORDER BY `+currentSyncOrder+` LIMIT 1`).Scan(&previousRun, &previousContent)
+	if err == nil && previousContent == input.Signature {
 		if err := tx.Commit(); err != nil {
 			return SyncResult{}, err
 		}
 		return SyncResult{RunID: previousRun}, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return SyncResult{}, fmt.Errorf("commit manuscript sync: read existing run: %w", err)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return SyncResult{}, fmt.Errorf("commit manuscript sync: read current run: %w", err)
+	}
+	// input_signature remains the unique operation key for compatibility.
+	// Reverting to historical content is a new transition from the current
+	// snapshot, rather than a retry of that historical publication.
+	operationKey := input.Signature
+	var used int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sync_runs WHERE input_signature = ?`, operationKey).Scan(&used); err != nil {
+		return SyncResult{}, err
+	}
+	if used != 0 {
+		digest := sha256.Sum256([]byte(previousRun + "\x00" + input.Signature))
+		operationKey = fmt.Sprintf("sync-transition:%x", digest)
 	}
 
 	runID := "sync-" + ids.NewULID()
 	now := nowUTC()
-	if _, err := tx.Exec(`INSERT INTO sync_runs(id, input_signature, matching_policy_version, status, summary_json, created_at) VALUES (?, ?, ?, 'prepared', ?, ?)`, runID, input.Signature, input.MatchingPolicyVersion, string(summary), now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO sync_runs(id, input_signature, content_signature, matching_policy_version, status, summary_json, created_at) VALUES (?, ?, ?, ?, 'prepared', ?, ?)`, runID, operationKey, input.Signature, input.MatchingPolicyVersion, string(summary), now); err != nil {
 		return SyncResult{}, fmt.Errorf("commit manuscript sync: journal prepared run: %w", err)
 	}
 
@@ -166,7 +183,7 @@ type paragraphRevision struct{ id, text, blockType string }
 
 func latestParagraphRevision(tx *sql.Tx, paragraphID string) (paragraphRevision, error) {
 	var rev paragraphRevision
-	err := tx.QueryRow(`SELECT id, text, block_type FROM paragraph_revisions WHERE paragraph_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, paragraphID).Scan(&rev.id, &rev.text, &rev.blockType)
+	err := tx.QueryRow(`SELECT id, text, block_type FROM paragraph_revisions WHERE paragraph_id = ? ORDER BY substr(created_at, 1, 19) DESC, CAST(substr(created_at, 20) AS REAL) DESC, id DESC LIMIT 1`, paragraphID).Scan(&rev.id, &rev.text, &rev.blockType)
 	return rev, err
 }
 

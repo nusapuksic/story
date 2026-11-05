@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nusapuksic/story/internal/analysis"
 	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -88,16 +89,16 @@ func TestOnlyContextDependentTasksBecomeStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateTaskContext(p.Dir, repo, dependent.ID); err != nil {
+	if err := analysis.New(p).ValidateContext(dependent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := authorcontext.Apply(p.Dir, authorcontext.Proposal{Action: "create", Kind: "intent", Text: "Uncited author intent."}, authorcontext.Authorization{Actor: "author", Source: "explicit test approval"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateTaskContext(p.Dir, repo, dependent.ID); !errors.Is(err, errStaleTaskContext) {
+	if err := analysis.New(p).ValidateContext(dependent.ID); !errors.Is(err, errStaleTaskContext) {
 		t.Fatalf("dependent task: %v", err)
 	}
-	if err := validateTaskContext(p.Dir, repo, independent.ID); err != nil {
+	if err := analysis.New(p).ValidateContext(independent.ID); err != nil {
 		t.Fatalf("independent task staled: %v", err)
 	}
 	status, err := repo.Status(dependent.ID)

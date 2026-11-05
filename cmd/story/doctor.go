@@ -309,6 +309,7 @@ func newConfigCmd() *cobra.Command {
 			info("Title:       %s", cfg.Title)
 			info("Language:    %s", cfg.Language)
 			info("Evidence limit: %d bytes", cfg.Task.EvidenceLimitBytes)
+			info("Submission limit: %d bytes", cfg.Task.SubmissionLimitBytes)
 			return nil
 		},
 	})

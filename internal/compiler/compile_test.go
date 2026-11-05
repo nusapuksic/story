@@ -495,6 +495,10 @@ func TestCompileReportsSceneCardCompletionBeforeChapterFinishes(t *testing.T) {
 	}}
 
 	done := make(chan error, 1)
+	// The second response remains gated until the first completion event is
+	// observed. This channel ordering proves incremental reporting; the timer
+	// only bounds a deadlock and imposes no scene-commit latency requirement.
+	watchdog := time.After(30 * time.Second)
 	go func() {
 		_, err := compiler.Compile(context.Background(), p, st, compiler.Options{
 			Layer:              compiler.LayerSceneCards,
@@ -511,7 +515,7 @@ func TestCompileReportsSceneCardCompletionBeforeChapterFinishes(t *testing.T) {
 
 	select {
 	case <-secondStarted:
-	case <-time.After(time.Second):
+	case <-watchdog:
 		t.Fatal("second scene extraction did not start")
 	}
 
@@ -526,7 +530,7 @@ func TestCompileReportsSceneCardCompletionBeforeChapterFinishes(t *testing.T) {
 		if sceneID == "" {
 			t.Fatal("first scene-card completion event had no scene id")
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-watchdog:
 		t.Fatal("first scene-card completion was not reported while the chapter was still running")
 	}
 
@@ -537,7 +541,7 @@ func TestCompileReportsSceneCardCompletionBeforeChapterFinishes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("compile scene-cards: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-watchdog:
 		t.Fatal("compile scene-cards did not finish")
 	}
 }

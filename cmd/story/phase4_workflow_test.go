@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nusapuksic/story/internal/analysis"
 	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/importmd"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
@@ -112,9 +113,7 @@ func TestPhase4HostWorkflowAndTaskIsolation(t *testing.T) {
 		t.Fatalf("stale next: %v", err)
 	}
 	file := filepath.Join(t.TempDir(), "result.json")
-	if err := os.WriteFile(file, []byte(`{"outcome":"insufficient_evidence"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeInsufficientTaskResult(t, p, independentTask.ID, file)
 	if _, err := phase4CLI(t, p.Dir, "tasks", "submit", dependentTask.ID, "--file", file); !errors.Is(err, errStaleTaskContext) {
 		t.Fatalf("stale submit: %v", err)
 	}
@@ -132,6 +131,7 @@ func TestPhase4HostWorkflowAndTaskIsolation(t *testing.T) {
 	if err := json.Unmarshal(data, &completed); err != nil {
 		t.Fatal(err)
 	}
+	writeInsufficientTaskResult(t, p, completed.Task.ID, file)
 	if _, err := phase4CLI(t, p.Dir, "tasks", "submit", completed.Task.ID, "--file", file); err != nil {
 		t.Fatal(err)
 	}
@@ -146,5 +146,35 @@ func TestPhase4HostWorkflowAndTaskIsolation(t *testing.T) {
 	}
 	if _, err := phase4CLI(t, p.Dir, "tasks", "submit", completed.Task.ID, "--file", file); err == nil {
 		t.Fatal("different completed payload accepted")
+	}
+}
+
+func writeInsufficientTaskResult(t *testing.T, p *project.Project, taskID, file string) {
+	t.Helper()
+	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := repo.TaskByID(taskID)
+	repo.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := analysis.DecodeContract(task.ContractJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection := map[string]string{"scene-analysis": "scenes", "chapter-summary": "claims", "book-summary": "claims", "character-map": "characters", "role-analysis": "roles", "semantic-review": "findings"}[c.Kind]
+	payload := map[string]any{collection: []any{}}
+	if c.Kind == "chapter-summary" || c.Kind == "book-summary" {
+		payload["summary"] = ""
+	}
+	result := map[string]any{"version": analysis.ResultVersion, "kind": c.Kind, "outcome": "insufficient_evidence", "citations": []any{}, "payload": payload}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
 	}
 }

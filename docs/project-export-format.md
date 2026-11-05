@@ -1,6 +1,6 @@
 # Story portable export format
 
-Version: `story-portable-v1`
+Version: `story-portable-v2` (reads historical `story-portable-v1` exports)
 
 `story export <directory>` writes an inspectable, database-independent
 workspace snapshot. It is an interchange format; `story backup` is the
@@ -36,6 +36,27 @@ unsupported tables, count/hash mismatches, and foreign-key violations. It also
 refuses a nonempty destination, creates a fresh `story.sqlite`, and rebuilds
 the disposable index. Issued tasks therefore remain resumable under their
 original IDs and signatures.
+
+Task planning adds required `analysis_runs.plan_version` and
+`analysis_tasks.contract_json` fields in `story-portable-v2`. The contract JSON
+is preserved exactly, including issued evidence and dependency inputs. Older
+readers reject the v2 format rather than silently discard task contracts.
+Restoring an older v1 export that omits these fields assigns
+`legacy-generic-v1` and an empty contract respectively; it never upgrades an
+old generic task into a modern task contract. A v1-labeled export containing a
+modern plan version or nonempty task contract is rejected. Other required
+fields remain mandatory, and v2 never defaults missing contract fields.
+Run/task IDs, statuses, instructions, and submission retry keys survive the
+schema upgrade.
+
+`sync_runs.content_signature` is also required in v2. It identifies the logical
+manuscript snapshot; `input_signature` retains its unique operation key. A
+reversion to previously synchronized prose creates a new operation with the
+same content signature, preserving every earlier snapshot and revision.
+For v1 exports only, an omitted content signature defaults to the historical
+input signature. A v1-labeled export containing distinct operation and content
+signatures is rejected so an older reader cannot confuse a reversion with a
+retry of an earlier snapshot.
 
 ## Verification and compatibility
 

@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -58,14 +60,35 @@ func BuildPlan(p *project.Project) (*Plan, error) {
 		return nil, err
 	}
 	incoming := make([]*manuscript.Chapter, 0, len(toc.Chapters))
-	for _, entry := range toc.Chapters {
+	metadataConflicts := []Conflict{}
+	for i, entry := range toc.Chapters {
+		if i > 0 && entry.Order <= toc.Chapters[i-1].Order {
+			metadataConflicts = append(metadataConflicts, Conflict{ChapterID: entry.ID, Kind: "toc_order_conflict", Message: "TOC entries and their order values disagree; align the entry sequence and unique increasing order values, then run sync again"})
+		}
+		raw, err := os.ReadFile(p.Path(filepath.Join(project.ManuscriptDir, filepath.FromSlash(entry.File))))
+		if err != nil {
+			return nil, err
+		}
+		title, _ := manuscript.ParseSource(string(raw), p.Config.Manuscript.SceneBreakMarkers)
+		if title != "" && title != entry.Title {
+			metadataConflicts = append(metadataConflicts, Conflict{ChapterID: entry.ID, Kind: "chapter_title_conflict", Message: "the Markdown title and TOC title disagree; explicitly align both titles, then run sync again"})
+		}
 		ch, err := manuscript.LoadChapter(p.Path(project.ManuscriptDir), entry, p.Config.Manuscript.SceneBreakMarkers)
 		if err != nil {
 			return nil, err
 		}
 		incoming = append(incoming, ch)
 	}
-	return BuildPlanForChapters(p, incoming)
+	plan, err := BuildPlanForChapters(p, incoming)
+	if err != nil {
+		return nil, err
+	}
+	plan.Conflicts = append(plan.Conflicts, metadataConflicts...)
+	plan.Summary.Conflicts = len(plan.Conflicts)
+	if len(plan.Conflicts) > 0 {
+		plan.Summary.Unchanged = false
+	}
+	return plan, nil
 }
 
 // BuildPlanForChapters applies the same conservative matcher to parsed source
@@ -118,11 +141,10 @@ func BuildPlanForChapters(p *project.Project, incoming []*manuscript.Chapter) (*
 	plan.Summary.Chapters = len(incoming)
 	plan.Summary.Conflicts = len(plan.Conflicts)
 	if len(plan.Conflicts) == 0 {
-		currentSignature, err := repo.CurrentSignature()
-		if err != nil {
-			return nil, err
-		}
-		plan.Summary.Unchanged = currentSignature == plan.SourceSignature || (plan.Summary.Revised == 0 && plan.Summary.Inserted == 0 && plan.Summary.Deleted == 0)
+		// Paragraph change counts do not cover headings, scene breaks, chapter
+		// metadata, or chapter/paragraph moves. Compare the entire semantic
+		// snapshot, including the import baseline before its first sync run.
+		plan.Summary.Unchanged = sourceSignature(current) == plan.SourceSignature
 	}
 	return plan, nil
 }

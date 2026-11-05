@@ -24,8 +24,10 @@ import (
 const (
 	// CurrentSchemaVersion is the newest durable manuscript schema understood
 	// by this build.
-	CurrentSchemaVersion = 4
+	CurrentSchemaVersion = 6
 	defaultStorageFormat = "story-durable-v1"
+	// LegacyPlanVersion identifies generic tasks preserved from the foundation.
+	LegacyPlanVersion = "legacy-generic-v1"
 )
 
 var (
@@ -71,8 +73,9 @@ const (
 // cover the task contract and its exact input evidence; Instruction is text
 // intended for the host agent, not an executable command.
 type TaskDefinition struct {
-	Signature   string
-	Instruction string
+	Signature    string
+	Instruction  string
+	ContractJSON string
 }
 
 // StartRunInput contains the immutable inputs of a requested analysis run.
@@ -83,6 +86,7 @@ type StartRunInput struct {
 	Goal             string
 	ScopeJSON        string
 	SourceSignature  string
+	PlanVersion      string
 	Tasks            []TaskDefinition
 }
 
@@ -93,6 +97,7 @@ type Run struct {
 	Goal             string
 	ScopeJSON        string
 	SourceSignature  string
+	PlanVersion      string
 	Status           string
 }
 
@@ -104,6 +109,7 @@ type Task struct {
 	Signature       string
 	Instruction     string
 	SourceSignature string
+	ContractJSON    string
 	Status          string
 }
 
@@ -215,6 +221,9 @@ func (r *Repository) Metadata() (ProjectMetadata, error) {
 // StartRun records a provider-independent plan. Repeating a request with the
 // same signature returns its original run without duplicating work.
 func (r *Repository) StartRun(input StartRunInput) (Run, bool, error) {
+	if input.PlanVersion == "" {
+		input.PlanVersion = LegacyPlanVersion
+	}
 	if err := validateStartRun(input); err != nil {
 		return Run{}, false, err
 	}
@@ -225,12 +234,12 @@ func (r *Repository) StartRun(input StartRunInput) (Run, bool, error) {
 	defer tx.Rollback()
 
 	var existing Run
-	err = tx.QueryRow(`SELECT id, request_signature, goal, scope_json, source_signature, status
+	err = tx.QueryRow(`SELECT id, request_signature, goal, scope_json, source_signature, plan_version, status
 		FROM analysis_runs WHERE request_signature = ?`, input.RequestSignature).Scan(
-		&existing.ID, &existing.RequestSignature, &existing.Goal, &existing.ScopeJSON, &existing.SourceSignature, &existing.Status,
+		&existing.ID, &existing.RequestSignature, &existing.Goal, &existing.ScopeJSON, &existing.SourceSignature, &existing.PlanVersion, &existing.Status,
 	)
 	if err == nil {
-		if existing.Goal != input.Goal || existing.ScopeJSON != input.ScopeJSON || existing.SourceSignature != input.SourceSignature {
+		if existing.Goal != input.Goal || existing.ScopeJSON != input.ScopeJSON || existing.SourceSignature != input.SourceSignature || existing.PlanVersion != input.PlanVersion {
 			return Run{}, false, fmt.Errorf("start analysis run: %w", ErrSignatureConflict)
 		}
 		if err := tx.Commit(); err != nil {
@@ -248,6 +257,7 @@ func (r *Repository) StartRun(input StartRunInput) (Run, bool, error) {
 		Goal:             input.Goal,
 		ScopeJSON:        input.ScopeJSON,
 		SourceSignature:  input.SourceSignature,
+		PlanVersion:      input.PlanVersion,
 		Status:           RunStatusReady,
 	}
 	if len(input.Tasks) == 0 {
@@ -255,17 +265,17 @@ func (r *Repository) StartRun(input StartRunInput) (Run, bool, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.Exec(`INSERT INTO analysis_runs
-		(id, request_signature, goal, scope_json, source_signature, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.RequestSignature, run.Goal, run.ScopeJSON, run.SourceSignature, run.Status, now, now,
+		(id, request_signature, goal, scope_json, source_signature, plan_version, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.RequestSignature, run.Goal, run.ScopeJSON, run.SourceSignature, run.PlanVersion, run.Status, now, now,
 	); err != nil {
 		return Run{}, false, fmt.Errorf("insert analysis run: %w", err)
 	}
 	for ordinal, definition := range input.Tasks {
 		if _, err := tx.Exec(`INSERT INTO analysis_tasks
-			(id, run_id, ordinal, task_signature, instruction, status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			ids.NewTaskID(), run.ID, ordinal+1, definition.Signature, definition.Instruction, RunStatusReady, now, now,
+			(id, run_id, ordinal, task_signature, instruction, contract_json, status, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ids.NewTaskID(), run.ID, ordinal+1, definition.Signature, definition.Instruction, definition.ContractJSON, RunStatusReady, now, now,
 		); err != nil {
 			return Run{}, false, fmt.Errorf("insert analysis task %d: %w", ordinal+1, err)
 		}
@@ -498,8 +508,8 @@ type queryer interface {
 
 func readRun(q queryer, runID string) (Run, error) {
 	var run Run
-	err := q.QueryRow(`SELECT id, request_signature, goal, scope_json, source_signature, status FROM analysis_runs WHERE id = ?`, runID).Scan(
-		&run.ID, &run.RequestSignature, &run.Goal, &run.ScopeJSON, &run.SourceSignature, &run.Status,
+	err := q.QueryRow(`SELECT id, request_signature, goal, scope_json, source_signature, plan_version, status FROM analysis_runs WHERE id = ?`, runID).Scan(
+		&run.ID, &run.RequestSignature, &run.Goal, &run.ScopeJSON, &run.SourceSignature, &run.PlanVersion, &run.Status,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, fmt.Errorf("analysis run %q: %w", runID, ErrNotFound)
@@ -512,8 +522,8 @@ func readRun(q queryer, runID string) (Run, error) {
 
 func readTask(tx *sql.Tx, run Run, state string) (Task, bool, error) {
 	var task Task
-	err := tx.QueryRow(`SELECT id, run_id, ordinal, task_signature, instruction, status FROM analysis_tasks WHERE run_id = ? AND status = ? ORDER BY ordinal LIMIT 1`, run.ID, state).Scan(
-		&task.ID, &task.RunID, &task.Ordinal, &task.Signature, &task.Instruction, &task.Status,
+	err := tx.QueryRow(`SELECT id, run_id, ordinal, task_signature, instruction, contract_json, status FROM analysis_tasks WHERE run_id = ? AND status = ? ORDER BY ordinal LIMIT 1`, run.ID, state).Scan(
+		&task.ID, &task.RunID, &task.Ordinal, &task.Signature, &task.Instruction, &task.ContractJSON, &task.Status,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, false, nil
@@ -532,10 +542,16 @@ func validateStartRun(input StartRunInput) error {
 	if !json.Valid([]byte(input.ScopeJSON)) {
 		return errors.New("start analysis run: scope must be valid JSON")
 	}
+	if strings.TrimSpace(input.PlanVersion) == "" {
+		return errors.New("start analysis run: plan version is required")
+	}
 	seen := make(map[string]struct{}, len(input.Tasks))
 	for ordinal, task := range input.Tasks {
 		if strings.TrimSpace(task.Signature) == "" || strings.TrimSpace(task.Instruction) == "" {
 			return fmt.Errorf("start analysis run: task %d requires signature and instruction", ordinal+1)
+		}
+		if task.ContractJSON != "" && !json.Valid([]byte(task.ContractJSON)) {
+			return fmt.Errorf("start analysis run: task %d contract must be valid JSON", ordinal+1)
 		}
 		if _, duplicate := seen[task.Signature]; duplicate {
 			return fmt.Errorf("start analysis run: duplicate task signature %q", task.Signature)
@@ -747,5 +763,17 @@ CREATE TABLE sync_run_chapters (
     PRIMARY KEY (sync_run_id, chapter_id)
 );
 CREATE INDEX sync_runs_current ON sync_runs(status, committed_at);
+`,
+}, {
+	version: 5,
+	up: `
+ALTER TABLE analysis_runs ADD COLUMN plan_version TEXT NOT NULL DEFAULT 'legacy-generic-v1';
+ALTER TABLE analysis_tasks ADD COLUMN contract_json TEXT NOT NULL DEFAULT '';
+`,
+}, {
+	version: 6,
+	up: `
+ALTER TABLE sync_runs ADD COLUMN content_signature TEXT NOT NULL DEFAULT '';
+UPDATE sync_runs SET content_signature = input_signature;
 `,
 }}
