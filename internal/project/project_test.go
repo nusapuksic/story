@@ -2,10 +2,13 @@ package project
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nusapuksic/story/internal/config"
 )
 
 func TestMain(m *testing.M) {
@@ -27,21 +30,20 @@ func TestInitCreatesLayout(t *testing.T) {
 	if p.Config.Title != "My Novel" {
 		t.Errorf("title = %q", p.Config.Title)
 	}
-	if p.Config.Compile.VerificationMode != "selective" {
-		t.Errorf("verification_mode = %q, want selective", p.Config.Compile.VerificationMode)
-	}
 	for _, d := range []string{
 		"story.toml",
 		"story.sqlite",
 		"source/original", "source/import-records",
 		"manuscript/chapters",
 		"model/scenes.jsonl", "reviews/decisions.jsonl",
-		"prompts/scene-boundaries.md", "prompts/answer-question.md",
 		".story/cache", ".story/runs", ".story/locks", ".story/logs",
 	} {
 		if _, err := os.Stat(filepath.Join(dir, d)); err != nil {
 			t.Errorf("missing %s: %v", d, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, PromptsDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("new project created inference prompts: %v", err)
 	}
 
 	got, err := Open(dir)
@@ -53,34 +55,52 @@ func TestInitCreatesLayout(t *testing.T) {
 	}
 }
 
-func TestOpenInspectDoesNotRewriteV2PromptFiles(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "novel")
-	created, err := Init(dir, InitOptions{Title: "Prompted Novel"})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestOpenPreservesHistoricalPromptFiles(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "novel")
+			created, err := Init(dir, InitOptions{Title: "Prompted Novel"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			created.Config.Version = version
+			if err := config.Save(dir, created.Config); err != nil {
+				t.Fatal(err)
+			}
 
-	promptPath := filepath.Join(dir, PromptsDir, "book-summary.md")
-	oldPrompt := "<!-- prompt_version: book-summary-v1 -->\n\nold local summary prompt\n"
-	if err := os.WriteFile(promptPath, []byte(oldPrompt), 0o644); err != nil {
-		t.Fatal(err)
-	}
+			promptPath := filepath.Join(dir, PromptsDir, "book-summary.md")
+			if err := os.MkdirAll(filepath.Dir(promptPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			oldPrompt := "<!-- prompt_version: book-summary-v1 -->\n\nold local summary prompt\n"
+			if err := os.WriteFile(promptPath, []byte(oldPrompt), 0o644); err != nil {
+				t.Fatal(err)
+			}
 
-	opened, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if opened.Config.ProjectID != created.Config.ProjectID {
-		t.Errorf("project_id = %q, want %q", opened.Config.ProjectID, created.Config.ProjectID)
-	}
+			opened, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opened.Config.ProjectID != created.Config.ProjectID {
+				t.Errorf("project_id = %q, want %q", opened.Config.ProjectID, created.Config.ProjectID)
+			}
 
-	data, err := os.ReadFile(promptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(data)
-	if !strings.Contains(content, "old local summary prompt") {
-		t.Fatalf("v2 open unexpectedly rewrote project prompt:\n%s", content)
+			data, err := os.ReadFile(promptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content := string(data)
+			if content != oldPrompt {
+				t.Fatalf("open unexpectedly rewrote historical prompt:\n%s", content)
+			}
+			entries, err := os.ReadDir(filepath.Dir(promptPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("open created inference prompts: %+v", entries)
+			}
+		})
 	}
 }
 func TestInitIsProviderFree(t *testing.T) {

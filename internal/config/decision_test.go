@@ -1,22 +1,26 @@
 package config
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
-func TestDefaultDecisionConfig(t *testing.T) {
+func TestHistoricalDecisionConfigRemainsReadable(t *testing.T) {
+	dir := t.TempDir()
 	cfg := Default("id", "Novel", "en")
-	if err := cfg.Decision.Validate(); err != nil {
+	cfg.Version = 1
+	cfg.Decision = DecisionConfig{
+		BaseURL:               "retired endpoint, not a URL",
+		APIKeyEnv:             "OLD_STORY_KEY",
+		EnglishModel:          "historical-en",
+		MultilingualModel:     "historical-multilingual",
+		RequestTimeoutSeconds: -1,
+	}
+	if err := Save(dir, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Decision.BaseURL != "http://127.0.0.1:11435" || cfg.Decision.SelectedModel("en-GB") != "laya:en" || cfg.Decision.SelectedModel("sl") != "laya:multilingual" {
-		t.Fatalf("default decision config = %+v", cfg.Decision)
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("historical endpoint prevented project inspection: %v", err)
 	}
-}
-
-func TestMissingDecisionConfigRequiresMigrationAtCompile(t *testing.T) {
-	if err := (DecisionConfig{}).Validate(); err == nil || !strings.Contains(err.Error(), "[decision]") {
-		t.Fatalf("error = %v", err)
+	if loaded.Decision != cfg.Decision {
+		t.Fatalf("historical decision provenance = %+v, want %+v", loaded.Decision, cfg.Decision)
 	}
 }

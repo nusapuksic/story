@@ -1,59 +1,33 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
 
-func TestClassifyEndpointScopeAllowsLoopbackAndLocalNetworkIPs(t *testing.T) {
-	tests := []struct {
-		name    string
-		baseURL string
-		want    endpointScope
-	}{
-		{name: "localhost", baseURL: "http://localhost:11434/v1", want: endpointScopeLoopback},
-		{name: "ipv4 loopback", baseURL: "http://127.0.0.1:11434/v1", want: endpointScopeLoopback},
-		{name: "ipv6 loopback", baseURL: "http://[::1]:11434/v1", want: endpointScopeLoopback},
-		{name: "rfc1918 10/8", baseURL: "http://10.20.30.40:11434/v1", want: endpointScopeLocalNetwork},
-		{name: "rfc1918 172.16/12", baseURL: "http://172.20.1.2:11434/v1", want: endpointScopeLocalNetwork},
-		{name: "rfc1918 192.168/16", baseURL: "http://192.168.1.50:11434/v1", want: endpointScopeLocalNetwork},
-		{name: "ipv4 link local", baseURL: "http://169.254.1.50:11434/v1", want: endpointScopeLocalNetwork},
-		{name: "shared vpn space", baseURL: "http://100.64.12.34:11434/v1", want: endpointScopeLocalNetwork},
-		{name: "ipv6 unique local", baseURL: "http://[fd00::1]:11434/v1", want: endpointScopeLocalNetwork},
-		{name: "ipv6 link local", baseURL: "http://[fe80::1]:11434/v1", want: endpointScopeLocalNetwork},
+	"github.com/nusapuksic/story/internal/config"
+)
+
+func TestValidateConfigUsesVersionAwarePolicy(t *testing.T) {
+	cfg := config.Default("id", "Novel", "en")
+	cfg.LLM.Providers = map[string]config.LLMProviderConfig{"historical": {Type: "retired-provider", BaseURL: ""}}
+	cfg.Decision = config.DecisionConfig{BaseURL: "not a URL", RequestTimeoutSeconds: -1}
+	cfg.Ask.ContextWindowTokens = -1
+	cfg.Compile.SceneCardWorkers = -1
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("v2 activated historical inference settings: %v", err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, detail := classifyEndpointScope(tt.baseURL)
-			if got != tt.want {
-				t.Fatalf("classifyEndpointScope(%q) scope = %q, want %q (detail: %s)", tt.baseURL, got, tt.want, detail)
-			}
-			if detail != "" {
-				t.Fatalf("classifyEndpointScope(%q) detail = %q, want empty", tt.baseURL, detail)
-			}
-		})
+	cfg.Task.SubmissionLimitBytes = 256*1024 + 1
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "submission_limit_bytes") {
+		t.Fatalf("v2 task policy was not validated: %v", err)
 	}
-}
-
-func TestClassifyEndpointScopeFlagsRemoteAndInvalidEndpoints(t *testing.T) {
-	tests := []struct {
-		name    string
-		baseURL string
-		want    endpointScope
-	}{
-		{name: "remote ipv4", baseURL: "https://203.0.113.10/v1", want: endpointScopeRemote},
-		{name: "remote hostname", baseURL: "https://llm.example.com/v1", want: endpointScopeRemote},
-		{name: "unsupported scheme", baseURL: "ftp://127.0.0.1/v1", want: endpointScopeInvalid},
-		{name: "missing host", baseURL: "http:///v1", want: endpointScopeInvalid},
+	cfg = config.Default("id", "Novel", "en")
+	cfg.Version = 3
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "unsupported config version") {
+		t.Fatalf("unsupported format accepted: %v", err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, detail := classifyEndpointScope(tt.baseURL)
-			if got != tt.want {
-				t.Fatalf("classifyEndpointScope(%q) scope = %q, want %q", tt.baseURL, got, tt.want)
-			}
-			if detail == "" {
-				t.Fatalf("classifyEndpointScope(%q) detail is empty, want explanation", tt.baseURL)
-			}
-		})
+	cfg.Version = 2
+	cfg.ProjectID = "   "
+	if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), "project_id") {
+		t.Fatalf("missing identity accepted: %v", err)
 	}
 }

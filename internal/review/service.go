@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nusapuksic/story/internal/compiler"
 	"github.com/nusapuksic/story/internal/ids"
+	"github.com/nusapuksic/story/internal/legacyanalysis"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
@@ -369,7 +369,7 @@ func (s *Service) loadBases(contextTarget string) (map[string]json.RawMessage, m
 			}
 		}
 	}
-	identities, snap, err := compiler.ReadLatestCharacterIdentities(s.Project.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
+	identities, snap, err := legacyanalysis.ReadLatestCharacterIdentities(s.Project.Path(filepath.Join(project.ModelDir, "character_identities.jsonl")))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -10,7 +10,6 @@ import (
 	"github.com/nusapuksic/story/internal/config"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
-	"github.com/nusapuksic/story/internal/prompts"
 	"github.com/nusapuksic/story/internal/recovery"
 )
 
@@ -57,7 +56,6 @@ var canonicalDirs = []string{
 	ChaptersDir,
 	ModelDir,
 	ReviewsDir,
-	PromptsDir,
 	CacheDir,
 	RunsDir,
 	LocksDir,
@@ -83,11 +81,9 @@ var reviewFiles = []string{
 
 // InitOptions control project initialization.
 type InitOptions struct {
-	Title        string
-	Language     string
-	DefaultModel string
-	LLMBaseURL   string
-	Force        bool
+	Title    string
+	Language string
+	Force    bool
 }
 
 // Init creates a new project in dir. It fails with ErrNotEmpty when the
@@ -125,10 +121,6 @@ func Init(dir string, opts InitOptions) (*Project, error) {
 			return nil, fmt.Errorf("init %s: %w", dir, err)
 		}
 	}
-	if err := prompts.WriteDefaults(filepath.Join(dir, PromptsDir)); err != nil {
-		return nil, fmt.Errorf("init %s: %w", dir, err)
-	}
-
 	cfg := config.Default(ids.NewProjectID(), opts.Title, opts.Language)
 	if err := config.Save(dir, cfg); err != nil {
 		return nil, fmt.Errorf("init %s: %w", dir, err)
@@ -145,19 +137,9 @@ func Init(dir string, opts InitOptions) (*Project, error) {
 
 // Open loads an existing project rooted at dir.
 func Open(dir string) (*Project, error) {
-	p, err := OpenInspect(dir)
-	if err != nil {
-		return nil, err
-	}
-	// Existing v0.1 projects retain their prompt-upgrade behavior. New v0.2
-	// projects are read-only on open: inspection must never synchronize or
-	// rewrite project content as a side effect.
-	if p.Config.Version == 1 {
-		if _, err := prompts.SyncDefaults(filepath.Join(dir, PromptsDir)); err != nil {
-			return nil, fmt.Errorf("open %s: sync prompts: %w", dir, err)
-		}
-	}
-	return p, nil
+	// Historical prompt files are provenance. Opening either project format
+	// preserves their bytes and never creates or upgrades inference prompts.
+	return OpenInspect(dir)
 }
 
 // OpenInspect opens a project without writing prompts, indexes, or any other
@@ -187,11 +169,9 @@ func OpenOrInit(dir string, opts InitOptions) (*Project, bool, error) {
 	}
 
 	p, err := Init(dir, InitOptions{
-		Title:        opts.Title,
-		Language:     opts.Language,
-		DefaultModel: opts.DefaultModel,
-		LLMBaseURL:   opts.LLMBaseURL,
-		Force:        true,
+		Title:    opts.Title,
+		Language: opts.Language,
+		Force:    true,
 	})
 	if err != nil {
 		return nil, false, err

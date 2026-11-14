@@ -1,6 +1,6 @@
 Story CLI Specification
 
-Version: 0.2 phase 5B
+Version: 0.2 phase 5C
 Status: normative implementation contract
 Implementation language: Go
 Primary purpose: Maintain a durable, local manuscript workspace and expose bounded evidence and explicit host-agent tasks without running inference.
@@ -18,6 +18,11 @@ evidence retrieval, validation, recovery, and task state. A host agent owns
 reasoning and its model access. Story does not select a model, read model
 credentials, contact an inference endpoint (including localhost), start a
 model server, or invoke host-model sampling.
+
+The executable and its shared services contain no embedded inference engine,
+provider transport, or Ollaya client. Historical analysis records and review
+overlays are read through a provider-free compatibility package. Historical
+provider/model/checkpoint fields remain data and cannot enable execution.
 
 The foundation includes clean Markdown import, durable paragraph/source
 history, explicit sync, v0.1 migration, recovery, backup, portable
@@ -51,6 +56,12 @@ access. Opening or querying a project never silently reconciles Markdown.
 `story init <directory> --title <title>` creates a provider-free project and
 durable database. It does not read `env.toml` or create provider defaults.
 `story doctor` checks project state without probing model services.
+New projects do not create inference prompts. Opening a project, including a
+legacy project for inspection, does not create or upgrade prompt files.
+Existing prompts and inference provenance remain preserved project data.
+`story config validate` applies the same version-aware policy as project opening:
+v0.2 validates project identity and task limits, ignoring semantic errors in
+historical inference settings. Malformed TOML and invalid task limits still fail.
 
 `story import md <source>` imports a Markdown file or ordered directory,
 preserving deterministic chapter order and recording clean canonical Markdown,
@@ -241,6 +252,12 @@ conventions; they remain inspectable and resumable. Completing an issued v1
 contract now also publishes its candidate. Previously completed v1 task results
 are retained without being silently promoted into new canonical candidates.
 `story ask` is retired; use evidence with the host agent.
+
+`story compile status` retains its legacy model-artifact counters and JSON keys.
+Those counters do not count host-agent candidates. Human output and help identify
+that legacy scope and direct callers to `story analysis list` for candidates and
+`story tasks status <run-id>` for current run state. Legacy inspection and review
+remain available without inference or regeneration of historical artifacts.
 
 ### Immutable candidates, review, and explicit selection
 

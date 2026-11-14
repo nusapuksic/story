@@ -1,20 +1,15 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/nusapuksic/story/internal/compiler"
-	"github.com/nusapuksic/story/internal/decision"
+	"github.com/nusapuksic/story/internal/legacyanalysis"
 	"github.com/nusapuksic/story/internal/project"
-	"github.com/nusapuksic/story/internal/provider"
 	"github.com/nusapuksic/story/internal/store"
 )
 
@@ -50,131 +45,6 @@ func newCompileCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&expandScope, "expand-scope", false, "explicitly allow whole-book prerequisites for a chapter-scoped book goal")
 	cmd.AddCommand(newCompileStatusCmd(), newCompilePrincipalsCmd())
 	return cmd
-}
-
-// runCompile executes the compile pipeline.
-func runCompile(ctx context.Context, layer, chapterID string, force, strictExtraction bool) error {
-	p, err := openProject()
-	if err != nil {
-		return err
-	}
-	decisionClient, err := decision.New(p.Config.Decision)
-	if err != nil {
-		return fmt.Errorf("compile requires [decision] in story.toml: %w", err)
-	}
-	decisionModel, err := decisionClient.CheckReady(ctx, p.Config.Language)
-	if err != nil {
-		return err
-	}
-	if err := checkCompileManifest(p, decisionModel, layer, chapterID, force); err != nil {
-		return err
-	}
-
-	// Open or rebuild the SQLite index.
-	st, err := openIndex(p)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	// Check that the manuscript has been imported.
-	chapters, err := st.AllChapters()
-	if err != nil {
-		return err
-	}
-	if len(chapters) == 0 {
-		return errors.New("no chapters found: run 'story import md' before compiling")
-	}
-
-	var extractProv provider.Provider
-	var extractModel string
-	if compileNeedsExtractionProvider(layer, p.Config.Compile.SceneDetection) {
-		prov, model, provErr := provider.ForRole(p.Config.LLM, "extraction")
-		if provErr == nil {
-			extractProv = prov
-			extractModel = model
-		} else if !errors.Is(provErr, provider.ErrNoProvider) {
-			return fmt.Errorf("load extraction provider: %w", provErr)
-		}
-		// ErrNoProvider is fine for optional scene proposals and will become a
-		// clear compiler error for mandatory LLM-backed layers.
-	}
-
-	verificationMode, err := compiler.EffectiveVerificationMode(compiler.Options{}, p.Config.Compile)
-	if err != nil {
-		return err
-	}
-
-	sceneCardFailurePolicy := p.Config.Compile.SceneCardFailurePolicy
-	if strictExtraction {
-		sceneCardFailurePolicy = compiler.SceneCardFailurePolicyStrict
-	}
-
-	opts := compiler.Options{
-		Layer:                  layer,
-		ChapterID:              chapterID,
-		Force:                  force,
-		SceneCardFailurePolicy: sceneCardFailurePolicy,
-		Progress:               compileProgressPrinter(),
-		ExtractionProvider:     extractProv,
-		ExtractionModel:        extractModel,
-		VerificationMode:       verificationMode,
-		DecisionClient:         decisionClient,
-		DecisionModel:          decisionModel,
-	}
-
-	if !flags.jsonOut {
-		info("Compiling manuscript (layer=%q, chapter=%q, force=%v, strict_extraction=%v, verification_mode=%q)...",
-			layer, chapterID, force, strictExtraction, verificationMode)
-	}
-	if err := beginCompileManifest(p, decisionModel, layer == "" && chapterID == ""); err != nil {
-		return fmt.Errorf("start decision compile manifest: %w", err)
-	}
-
-	result, err := compiler.Compile(ctx, p, st, opts)
-	if err != nil {
-		return err
-	}
-	if err := writeCompileManifest(p, decisionModel, layer == "" && chapterID == ""); err != nil {
-		return err
-	}
-
-	if flags.jsonOut {
-		return printJSON(map[string]any{
-			"run_id":                     result.RunID,
-			"scenes_built":               result.ScenesBuilt,
-			"cards_built":                result.CardsBuilt,
-			"scene_card_recoveries":      result.SceneCardRecoveries,
-			"scene_card_recovery_events": result.SceneCardRecoveryEvents,
-			"entities_built":             result.EntitiesBuilt,
-			"character_identities_built": result.CharacterIdentitiesBuilt,
-			"principals_built":           result.PrincipalsBuilt,
-			"verifications_built":        result.VerificationsBuilt,
-			"summaries_built":            result.SummariesBuilt,
-		})
-	}
-	info("Run: %s", result.RunID)
-	info("Scenes built:          %d", result.ScenesBuilt)
-	info("Scene cards built:     %d", result.CardsBuilt)
-	info("Scene card recoveries: %d", result.SceneCardRecoveries)
-	printSceneCardRecoveryHints(result.SceneCardRecoveryEvents)
-	info("Entities built:        %d", result.EntitiesBuilt)
-	info("Character identities:  %d", result.CharacterIdentitiesBuilt)
-	info("Principals built:      %d", result.PrincipalsBuilt)
-	info("Verifications built: %d", result.VerificationsBuilt)
-	info("Summaries built:     %d", result.SummariesBuilt)
-	return nil
-}
-
-func compileProgressPrinter() compiler.ProgressFunc {
-	if flags.jsonOut || flags.quiet {
-		return nil
-	}
-	return func(event compiler.ProgressEvent) {
-		if msg := strings.TrimSpace(event.Message); msg != "" {
-			info("%s", msg)
-		}
-	}
 }
 
 type singleSceneChapterHint struct {
@@ -235,7 +105,7 @@ func printSingleSceneChapterHints(hints []singleSceneChapterHint) {
 	}
 }
 
-func indexedSceneCardRecoveryEvents(st *store.Store) ([]compiler.SceneCardRecoveryEvent, error) {
+func indexedSceneCardRecoveryEvents(st *store.Store) ([]legacyanalysis.SceneCardRecoveryEvent, error) {
 	scenes, err := st.AllScenes()
 	if err != nil {
 		return nil, err
@@ -249,18 +119,18 @@ func indexedSceneCardRecoveryEvents(st *store.Store) ([]compiler.SceneCardRecove
 	if err != nil {
 		return nil, err
 	}
-	events := []compiler.SceneCardRecoveryEvent{}
+	events := []legacyanalysis.SceneCardRecoveryEvent{}
 	for _, card := range cards {
 		if strings.TrimSpace(card.RawJSON) == "" {
 			continue
 		}
 		var raw struct {
-			Recovery *compiler.SceneCardRecovery `json:"recovery"`
+			Recovery *legacyanalysis.SceneCardRecovery `json:"recovery"`
 		}
 		if err := json.Unmarshal([]byte(card.RawJSON), &raw); err != nil || raw.Recovery == nil {
 			continue
 		}
-		events = append(events, compiler.SceneCardRecoveryEvent{
+		events = append(events, legacyanalysis.SceneCardRecoveryEvent{
 			SceneID:   card.SceneID,
 			ChapterID: chapterByScene[card.SceneID],
 			Action:    raw.Recovery.Action,
@@ -271,7 +141,7 @@ func indexedSceneCardRecoveryEvents(st *store.Store) ([]compiler.SceneCardRecove
 	return events, nil
 }
 
-func sceneCardRecoveryActionCount(events []compiler.SceneCardRecoveryEvent, action string) int {
+func sceneCardRecoveryActionCount(events []legacyanalysis.SceneCardRecoveryEvent, action string) int {
 	count := 0
 	for _, event := range events {
 		if event.Action == action {
@@ -281,7 +151,7 @@ func sceneCardRecoveryActionCount(events []compiler.SceneCardRecoveryEvent, acti
 	return count
 }
 
-func printSceneCardRecoveryHints(events []compiler.SceneCardRecoveryEvent) {
+func printSceneCardRecoveryHints(events []legacyanalysis.SceneCardRecoveryEvent) {
 	if len(events) == 0 {
 		return
 	}
@@ -308,7 +178,7 @@ func sceneCardRecoveryHint(action string) string {
 	}
 }
 
-func uniqueRecoveryChapters(events []compiler.SceneCardRecoveryEvent) []string {
+func uniqueRecoveryChapters(events []legacyanalysis.SceneCardRecoveryEvent) []string {
 	seen := make(map[string]bool, len(events))
 	for _, event := range events {
 		if strings.TrimSpace(event.ChapterID) == "" {
@@ -338,26 +208,12 @@ func newCompilePrincipalsCmd() *cobra.Command {
 	return cmd
 }
 
-func compileNeedsExtractionProvider(layer, sceneDetection string) bool {
-	switch layer {
-	case "", compiler.LayerSceneCards, compiler.LayerVerification, compiler.LayerEntities, compiler.LayerCharacterIdentities, compiler.LayerPrincipals, compiler.LayerSummaries:
-		return true
-	case compiler.LayerScenes:
-		return compiler.SceneDetectionUsesModel(sceneDetection)
-	default:
-		return false
-	}
-}
-
-func compileNeedsVerificationProvider(layer, verificationMode string) bool {
-	return layer == compiler.LayerVerification || (layer == "" && verificationMode != compiler.VerificationModeOff)
-}
-
 // newCompileStatusCmd shows the current compilation status.
 func newCompileStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show compilation status",
+		Short: "Show legacy analysis artifact counts",
+		Long:  "Show legacy model artifact counts. Use story analysis list for current candidates and story tasks status <run-id> for host-agent run state.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := openProject()
@@ -395,7 +251,10 @@ func newCompileStatusCmd() *cobra.Command {
 				return err
 			}
 			roles, principalRoles, err := indexedCharacterRoleCounts(p)
-			identities, _, err := compiler.ReadEffectiveCharacterIdentities(p)
+			if err != nil {
+				return err
+			}
+			identities, _, err := legacyanalysis.ReadEffectiveCharacterIdentities(p)
 			if err != nil {
 				return err
 			}
@@ -420,6 +279,7 @@ func newCompileStatusCmd() *cobra.Command {
 					"principal_characters": principalRoles,
 				})
 			}
+			info("Legacy analysis artifacts (current candidates: story analysis list; runs: story tasks status <run-id>)")
 			info("Chapters:              %d", chapters)
 			info("Paragraphs:            %d", paragraphs)
 			info("Scenes:                %d", scenes)
@@ -443,13 +303,13 @@ func newCompileStatusCmd() *cobra.Command {
 }
 
 func indexedCharacterRoleCounts(p *project.Project) (roles, principals int, err error) {
-	records, _, err := compiler.ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
+	records, _, err := legacyanalysis.ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
 	if err != nil {
 		return 0, 0, err
 	}
 	for _, record := range records {
 		roles++
-		if record.Classification == compiler.CharacterClassificationPrincipal {
+		if record.Classification == legacyanalysis.CharacterClassificationPrincipal {
 			principals++
 		}
 	}

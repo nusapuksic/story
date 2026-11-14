@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nusapuksic/story/internal/compiler"
+	"github.com/nusapuksic/story/internal/legacyanalysis"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
 )
@@ -22,17 +22,17 @@ func newInspectCmd() *cobra.Command {
 }
 
 func newInspectCharacterIdentitiesCmd() *cobra.Command {
-	return &cobra.Command{Use: "character-identities", Short: "Inspect resolved book-level character identities", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "character-identities", Short: "Inspect legacy book-level character identities", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		p, err := openProject()
 		if err != nil {
 			return err
 		}
-		records, snapshot, err := compiler.ReadEffectiveCharacterIdentities(p)
+		records, snapshot, err := legacyanalysis.ReadEffectiveCharacterIdentities(p)
 		if err != nil {
 			return err
 		}
 		if snapshot == nil {
-			return fmt.Errorf("no character identities found: run 'story compile --layer character-identities'")
+			return fmt.Errorf("no legacy character identities found: use 'story analysis list' for host-agent candidates")
 		}
 		if flags.jsonOut {
 			return printJSON(map[string]any{"snapshot": snapshot, "records": records})
@@ -57,17 +57,17 @@ func newInspectCharacterIdentitiesCmd() *cobra.Command {
 }
 
 func newInspectNameVariantsCmd() *cobra.Command {
-	return &cobra.Command{Use: "name-variants", Short: "Inspect advisory character name variants", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "name-variants", Short: "Inspect legacy advisory character name variants", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		p, err := openProject()
 		if err != nil {
 			return err
 		}
-		records, snapshot, err := compiler.ReadEffectiveCharacterIdentities(p)
+		records, snapshot, err := legacyanalysis.ReadEffectiveCharacterIdentities(p)
 		if err != nil {
 			return err
 		}
 		if snapshot == nil {
-			return fmt.Errorf("no character identities found: run 'story compile --layer character-identities'")
+			return fmt.Errorf("no legacy character identities found: use 'story analysis list' for host-agent candidates")
 		}
 		variants := []map[string]any{}
 		for _, r := range records {
@@ -92,7 +92,7 @@ func newInspectNameVariantsCmd() *cobra.Command {
 func newInspectPrincipalsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "principals",
-		Short: "Inspect principal character role assessments",
+		Short: "Inspect legacy principal character role assessments",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInspectCharacterRoles(true)
@@ -103,7 +103,7 @@ func newInspectPrincipalsCmd() *cobra.Command {
 func newInspectCharacterRolesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "character-roles",
-		Short: "Inspect all character role assessments",
+		Short: "Inspect legacy character role assessments",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInspectCharacterRoles(false)
@@ -116,17 +116,17 @@ func runInspectCharacterRoles(principalsOnly bool) error {
 	if err != nil {
 		return err
 	}
-	records, snapshot, err := compiler.ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
+	records, snapshot, err := legacyanalysis.ReadLatestCharacterRoles(p.Path(filepath.Join(project.ModelDir, "character_roles.jsonl")))
 	if err != nil {
 		return err
 	}
 	if snapshot == nil {
-		return fmt.Errorf("no character roles found: run 'story compile principals'")
+		return fmt.Errorf("no legacy character roles found: use 'story analysis list' for host-agent candidates")
 	}
 	if principalsOnly {
 		filtered := records[:0]
 		for _, record := range records {
-			if record.Classification == compiler.CharacterClassificationPrincipal {
+			if record.Classification == legacyanalysis.CharacterClassificationPrincipal {
 				filtered = append(filtered, record)
 			}
 		}
@@ -142,7 +142,7 @@ func runInspectCharacterRoles(principalsOnly bool) error {
 	return nil
 }
 
-func printCharacterRoleRecords(records []compiler.CharacterRoleRecord, snapshot *compiler.CharacterRolesSnapshotRecord, principalsOnly bool) {
+func printCharacterRoleRecords(records []legacyanalysis.CharacterRoleRecord, snapshot *legacyanalysis.CharacterRolesSnapshotRecord, principalsOnly bool) {
 	if principalsOnly {
 		info("Principal characters")
 	} else {

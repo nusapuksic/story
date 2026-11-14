@@ -3,7 +3,6 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,13 +12,6 @@ import (
 
 // FileName is the name of the project configuration file.
 const FileName = "story.toml"
-
-const (
-	// DefaultSceneCardWorkers is the bounded default for scene-card extraction
-	// in newly created projects.
-	DefaultSceneCardWorkers = 4
-	legacySceneCardWorkers  = 1
-)
 
 // Config is the root project configuration stored in story.toml.
 type Config struct {
@@ -96,8 +88,7 @@ type LLMConfig struct {
 	Roles           map[string]LLMRoleConfig     `toml:"roles"`
 }
 
-// DecisionConfig configures the separate Ollaya decision service.
-// Existing projects must add this section before running a new compile.
+// DecisionConfig retains historical Ollaya provenance. Story never activates it.
 type DecisionConfig struct {
 	BaseURL               string `toml:"base_url"`
 	APIKeyEnv             string `toml:"api_key_env"`
@@ -144,34 +135,6 @@ func (c AskConfig) Validate() error {
 	return nil
 }
 
-// SelectedModel chooses the explicit checkpoint for the project language.
-// Ollaya's router cannot reliably identify language from short evidence states.
-func (c DecisionConfig) SelectedModel(language string) string {
-	language = strings.ToLower(strings.TrimSpace(language))
-	if language == "en" || strings.HasPrefix(language, "en-") || strings.HasPrefix(language, "en_") {
-		return strings.TrimSpace(c.EnglishModel)
-	}
-	return strings.TrimSpace(c.MultilingualModel)
-}
-
-// Validate checks the decision settings required by compilation.
-func (c DecisionConfig) Validate() error {
-	if strings.TrimSpace(c.BaseURL) == "" {
-		return fmt.Errorf("decision.base_url is required; add [decision] to story.toml")
-	}
-	u, err := url.Parse(c.BaseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("decision.base_url must be an HTTP(S) server URL")
-	}
-	if strings.TrimSpace(c.EnglishModel) == "" || strings.TrimSpace(c.MultilingualModel) == "" {
-		return fmt.Errorf("decision.english_model and decision.multilingual_model are required")
-	}
-	if c.RequestTimeoutSeconds < 0 {
-		return fmt.Errorf("decision.request_timeout_seconds must be non-negative")
-	}
-	return nil
-}
-
 // EmbeddingsConfig configures optional embedding generation.
 type EmbeddingsConfig struct {
 	Enabled  bool   `toml:"enabled"`
@@ -191,29 +154,7 @@ func Default(projectID, title, language string) Config {
 			ChapterBoundary:   "hard",
 			SceneBreakMarkers: []string{"***", "* * *", "---", "§"},
 		},
-		// Retained in memory for legacy readers. Version 2 serialization writes
-		// only deterministic task policy, so these never become provider setup.
-		Compile: CompileConfig{
-			TargetContextTokens:     12000,
-			WindowOverlapParagraphs: 3,
-			SceneDetection:          "hybrid",
-			SceneCardFailurePolicy:  "retry-fallback",
-			SceneCardWorkers:        DefaultSceneCardWorkers,
-			Verification:            true,
-			VerificationMode:        "selective",
-		},
-		// Compatibility-only in-memory defaults for v0.1 readers. Save omits
-		// them from v0.2 projects and the v0.2 command paths never activate them.
-		LLM: LLMConfig{DefaultProvider: "local", Providers: map[string]LLMProviderConfig{
-			"local": {Type: "openai-compatible", BaseURL: "http://127.0.0.1:11434/v1", RequestTimeoutSeconds: 300},
-		}, Roles: map[string]LLMRoleConfig{
-			"extraction":   {Provider: "local", PromptProfile: "conservative"},
-			"verification": {Provider: "local", PromptProfile: "strict-evidence"},
-			"discussion":   {Provider: "local", PromptProfile: "literary-analysis"},
-		}},
-		Decision: DecisionConfig{BaseURL: "http://127.0.0.1:11435", EnglishModel: "laya:en", MultilingualModel: "laya:multilingual", RequestTimeoutSeconds: 60},
-		Ask:      AskConfig{ContextWindowTokens: DefaultAskContextWindowTokens, OutputReserveTokens: DefaultAskOutputReserveTokens},
-		Task:     TaskConfig{EvidenceLimitBytes: 96 * 1024, SubmissionLimitBytes: 256 * 1024},
+		Task: TaskConfig{EvidenceLimitBytes: 96 * 1024, SubmissionLimitBytes: 256 * 1024},
 	}
 }
 
@@ -224,17 +165,18 @@ func Load(projectDir string) (Config, error) {
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return Config{}, fmt.Errorf("load %s: %w", path, err)
 	}
-	if cfg.Version != 1 && cfg.Version != 2 {
-		return Config{}, fmt.Errorf("load %s: unsupported config version %d", path, cfg.Version)
-	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("load %s: %w", path, err)
 	}
 	return cfg, nil
 }
 
-// Validate checks configuration values that affect bounded compilation.
+// Validate checks project identity and the policy belonging to its format.
+// Version 2 inference fields are historical data, not active configuration.
 func (c Config) Validate() error {
+	if c.Version != 1 && c.Version != 2 {
+		return fmt.Errorf("unsupported config version %d", c.Version)
+	}
 	if strings.TrimSpace(c.ProjectID) == "" {
 		return fmt.Errorf("project_id is required")
 	}
@@ -254,18 +196,6 @@ func (c Config) Validate() error {
 		return fmt.Errorf("compile.scene_card_workers must be non-negative, got %d", c.Compile.SceneCardWorkers)
 	}
 	return nil
-}
-
-// EffectiveSceneCardWorkers returns the configured scene-card worker count,
-// applying the legacy serial limit for configurations that omit the field.
-func (c CompileConfig) EffectiveSceneCardWorkers() (int, error) {
-	if c.SceneCardWorkers < 0 {
-		return 0, fmt.Errorf("compile.scene_card_workers must be non-negative, got %d", c.SceneCardWorkers)
-	}
-	if c.SceneCardWorkers == 0 {
-		return legacySceneCardWorkers, nil
-	}
-	return c.SceneCardWorkers, nil
 }
 
 // Save writes the configuration atomically to story.toml in projectDir.

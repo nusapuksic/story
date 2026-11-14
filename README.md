@@ -56,6 +56,10 @@ Submissions publish immutable candidates; refreshes retain alternatives and expl
 selection does not transfer review acceptance. Author declarations use
 `story author context`; they remain separate from manuscript evidence.
 `story ask` is retired in v0.2; use `story context` with the host agent.
+The embedded provider/Ollaya runtime has been removed. Historical settings and
+prompt files remain provenance; project opening never probes or upgrades them.
+Use `analysis list` and `tasks status <run-id>` for current analysis. The
+compatible `compile status` command reports legacy model-artifact counts.
 MCP transport and final release completion remain future work.
 
 ---

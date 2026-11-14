@@ -1,7 +1,7 @@
 // Package store - test utilities.
 //
 // This file contains exported helper methods for test use outside the store
-// package (e.g. internal/retrieval and internal/query tests). They are named
+// package (e.g. internal/retrieval tests). They are named
 // with the ForTest suffix to signal test-only intent.
 package store
 

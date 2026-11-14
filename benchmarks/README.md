@@ -1,5 +1,10 @@
 # Laya compile benchmark
 
+Historical v0.1 tooling: the v0.2 Story executable no longer contains the
+provider/Ollaya compile runtime. These fixtures and scripts remain available for
+archived-run inspection and explicit standalone comparisons; they are not part
+of the v0.2 host-agent workflow.
+
 Use two copies of the same canonical manuscript, with the baseline binary on one and the candidate binary on the other. Run full `story compile --force` on each, then compare their `.story/runs/<run-id>/summary.json` files:
 
 ```bash

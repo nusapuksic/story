@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nusapuksic/story/internal/compiler"
 	"github.com/nusapuksic/story/internal/ids"
+	"github.com/nusapuksic/story/internal/legacyanalysis"
 )
 
 func (s *Service) validateReplacement(item Item, replacement json.RawMessage) (json.RawMessage, error) {
@@ -35,7 +35,7 @@ func decodeExact(raw json.RawMessage, dst any) error {
 }
 
 func validateCard(item Item, raw json.RawMessage) (json.RawMessage, error) {
-	var base, edited compiler.SceneCardRecord
+	var base, edited legacyanalysis.SceneCardRecord
 	if err := json.Unmarshal(item.Base, &base); err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func validateCard(item Item, raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func (s *Service) validateSummary(item Item, raw json.RawMessage) (json.RawMessage, error) {
-	var base, edited compiler.SummaryRecord
+	var base, edited legacyanalysis.SummaryRecord
 	if err := json.Unmarshal(item.Base, &base); err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (s *Service) validateSummary(item Item, raw json.RawMessage) (json.RawMessa
 		}
 		identities, err := s.Show("character_identities")
 		if err == nil {
-			var records []compiler.CharacterIdentityRecord
+			var records []legacyanalysis.CharacterIdentityRecord
 			if err := json.Unmarshal(identities.Effective, &records); err != nil {
 				return nil, err
 			}
@@ -150,11 +150,11 @@ func (s *Service) validateSummary(item Item, raw json.RawMessage) (json.RawMessa
 }
 
 func validateIdentities(item Item, raw json.RawMessage) (json.RawMessage, error) {
-	var base, edited []compiler.CharacterIdentityRecord
+	var base, edited []legacyanalysis.CharacterIdentityRecord
 	if err := json.Unmarshal(item.Base, &base); err != nil {
 		return nil, err
 	}
-	var current []compiler.CharacterIdentityRecord
+	var current []legacyanalysis.CharacterIdentityRecord
 	if err := json.Unmarshal(item.Effective, &current); err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func validateIdentities(item Item, raw json.RawMessage) (json.RawMessage, error)
 		return nil, err
 	}
 	known := map[string]bool{}
-	currentGroups := map[string]compiler.CharacterIdentityRecord{}
+	currentGroups := map[string]legacyanalysis.CharacterIdentityRecord{}
 	for _, rec := range base {
 		for _, id := range rec.SourceEntityIDs {
 			known[id] = true

@@ -9,7 +9,7 @@ The application imports either:
 * a folder of ordered Markdown files, normally one file per chapter; or
 * one continuous Markdown file containing the full manuscript.
 
-It normalizes the manuscript into a portable project folder, assigns stable identifiers to chapters and paragraphs, builds a rebuildable SQLite index, invokes a configured LLM for bounded extraction tasks, and answers questions using exact manuscript evidence.
+It normalizes the manuscript into a portable project folder, assigns stable identifiers to chapters and paragraphs, stores durable history in story.sqlite, and builds a rebuildable search index. A host agent reasons over bounded evidence and submits candidates through Story's validated task protocol. Story contains no embedded inference runtime.
 
 The authoritative product specification is:
 
@@ -22,7 +22,7 @@ Architectural invariants
 Preserve these invariants unless an issue explicitly changes them.
 
 1. The project folder is canonical and portable.
-2. SQLite is a rebuildable operational projection, not the sole copy of user data.
+2. Root-level story.sqlite is durable canonical state; only .story/index.sqlite is a rebuildable projection. Canonical model/review journals remain outside SQLite.
 3. Original imported source files are preserved.
 4. Deterministic code controls identifiers, ordering, hashes, validation, persistence, and record status.
 5. LLM output is always treated as an untrusted candidate.
@@ -48,7 +48,7 @@ Prefer:
 * deterministic behavior;
 * append-only provenance records;
 * wrapped errors that preserve the underlying cause;
-* context propagation for I/O and model calls;
+* context propagation for I/O;
 * atomic file writes;
 * stable JSON and TOML schemas.
 
@@ -75,7 +75,7 @@ application services
     ↓
 domain model
     ↓
-storage, importer, and provider adapters
+storage and importer adapters
 
 A likely package structure is:
 
@@ -84,14 +84,14 @@ internal/project/
 internal/config/
 internal/importmd/
 internal/manuscript/
-internal/compiler/
-internal/provider/
+internal/manuscriptrepo/
+internal/analysis/
+internal/taskcontract/
+internal/candidate/
+internal/legacyanalysis/
 internal/retrieval/
-internal/query/
 internal/review/
 internal/store/
-internal/runlog/
-pkg/storymodel/
 
 Adjust this only when a simpler structure is clearly preferable.
 
@@ -135,13 +135,12 @@ Continuous-file mode:
 * preserve the original Markdown file;
 * do not partially mutate the canonical manuscript after a failed import.
 
-LLM policy
+Host reasoning policy
 
-All LLM access must go through an internal provider interface.
-
-The initial provider protocol is OpenAI-compatible HTTP.
-
-The LLM performs bounded operations such as:
+Story never selects models, reads model credentials, contacts inference endpoints,
+or starts model servers. Do not restore provider/Ollaya clients or an embedded
+compiler/query executor. Historical model, prompt and checkpoint metadata is
+provenance only. The host agent performs bounded operations such as:
 
 * proposing scene boundaries;
 * extracting scene cards;
@@ -150,16 +149,13 @@ The LLM performs bounded operations such as:
 * verifying whether cited text supports a proposed record;
 * answering a question from a bounded evidence packet.
 
-The LLM must not:
+Host agents use Story's authorized CLI commands and services. Submitted analysis
+is data: it cannot select arbitrary files, execute commands, assign persistent
+IDs, mutate canonical files, or accept/publish records directly. Story validates
+and owns those writes; author review decisions require author authorization.
 
-* select arbitrary local files;
-* write directly to project storage;
-* execute commands;
-* create accepted records;
-* alter canonical manuscript text;
-* publish content.
-
-Store model and prompt provenance for every generation operation.
+Validate submissions against issued task contracts and revision-pinned evidence.
+Record host provenance only when supplied; do not infer or require a model name.
 
 Testing requirements
 
@@ -177,13 +173,14 @@ Important tests include:
 * proposed TOC generation;
 * no partial import after failure;
 * stable paragraph identifiers;
-* rebuilding SQLite from canonical files;
+* rebuilding the derived SQLite projection from durable authorities;
 * malformed LLM output;
 * nonexistent evidence identifiers;
-* interrupted and resumed compilation;
-* insufficient evidence for a query.
+* interrupted and resumed host-agent tasks;
+* bounded evidence and explicit missing-analysis metadata.
 
-Tests must not require a real remote or local LLM server. Use an in-process fake provider or deterministic HTTP test server.
+Tests must not require a real remote or local LLM server. Use deterministic host
+submissions and instrumented HTTP endpoints to assert zero inference traffic.
 
 Scope discipline
 
