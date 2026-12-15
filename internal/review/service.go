@@ -15,6 +15,7 @@ import (
 
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/legacyanalysis"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
@@ -54,6 +55,9 @@ func (s *Service) journalPath() string {
 }
 
 func (s *Service) List() ([]Item, error) {
+	if err := project.ValidatePaths(s.Project.Dir); err != nil {
+		return nil, err
+	}
 	bases, context, err := s.loadBases("")
 	if err != nil {
 		return nil, err
@@ -67,7 +71,7 @@ func (s *Service) List() ([]Item, error) {
 		targets = append(targets, target)
 	}
 	sort.Strings(targets)
-	st, err := store.Open(s.Project.Path(project.IndexPath))
+	st, err := store.OpenReadOnly(s.Project.Path(project.IndexPath))
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +106,9 @@ func (s *Service) List() ([]Item, error) {
 }
 
 func (s *Service) Show(target string) (Item, error) {
+	if err := project.ValidatePaths(s.Project.Dir); err != nil {
+		return Item{}, err
+	}
 	if strings.HasPrefix(target, "candidate:") {
 		return s.showCandidate(target)
 	}
@@ -256,6 +263,9 @@ func (s *Service) write(target, action string, replacement json.RawMessage, expe
 }
 
 func appendEvent(path string, event reviewlog.Event) error {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return err
+	}
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -273,7 +283,7 @@ func appendEvent(path string, event reviewlog.Event) error {
 }
 
 func (s *Service) loadBases(contextTarget string) (map[string]json.RawMessage, map[string][]Paragraph, error) {
-	st, err := store.Open(s.Project.Path(project.IndexPath))
+	st, err := store.OpenReadOnly(s.Project.Path(project.IndexPath))
 	if err != nil {
 		return nil, nil, err
 	}

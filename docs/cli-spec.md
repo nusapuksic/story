@@ -63,6 +63,12 @@ Existing prompts and inference provenance remain preserved project data.
 v0.2 validates project identity and task limits, ignoring semantic errors in
 historical inference settings. Malformed TOML and invalid task limits still fail.
 
+`story project inspect` reports initialization, recovery, durable storage upgrade,
+and projection rebuild requirements without changing project files. Use
+`story project upgrade` to apply supported migrations to an existing durable
+database under the project lock. Use `story index rebuild` to repair a missing
+or outdated projection. Read commands never apply these repairs automatically.
+
 `story import md <source>` imports a Markdown file or ordered directory,
 preserving deterministic chapter order and recording clean canonical Markdown,
 source bytes, paragraphs, revisions, and mappings durably. Replacement imports

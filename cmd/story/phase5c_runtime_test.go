@@ -111,6 +111,11 @@ func TestPhase5CProviderFreeLifecycleAndRoundTrip(t *testing.T) {
 			phase5CRequireCLI(t, dir, "export", "verify", exported)
 			phase5CRequireCLI(t, dir, "export", "restore", exported, "--into", restored)
 			for _, copyDir := range []string{backup, restored} {
+				if copyDir == backup {
+					// Operational backups omit the disposable index. Inspection
+					// must not repair it implicitly; rebuilding is an explicit write.
+					phase5CRequireCLI(t, copyDir, "index", "rebuild")
+				}
 				phase5CRequireCLI(t, copyDir, "doctor")
 				phase5CRequireCLI(t, copyDir, "config", "validate")
 				after := phase5CEvidence(t, copyDir)

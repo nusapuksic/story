@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 const Version = 1
@@ -54,6 +56,9 @@ func Hash(raw json.RawMessage) (string, error) {
 }
 
 func Load(path string) ([]Event, error) {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

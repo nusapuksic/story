@@ -10,13 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 )
 
@@ -65,7 +65,11 @@ func BuildPlan(p *project.Project) (*Plan, error) {
 		if i > 0 && entry.Order <= toc.Chapters[i-1].Order {
 			metadataConflicts = append(metadataConflicts, Conflict{ChapterID: entry.ID, Kind: "toc_order_conflict", Message: "TOC entries and their order values disagree; align the entry sequence and unique increasing order values, then run sync again"})
 		}
-		raw, err := os.ReadFile(p.Path(filepath.Join(project.ManuscriptDir, filepath.FromSlash(entry.File))))
+		chapterPath, err := pathpolicy.Resolve(p.Path(project.ManuscriptDir), entry.File)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := os.ReadFile(chapterPath)
 		if err != nil {
 			return nil, err
 		}
@@ -96,7 +100,7 @@ func BuildPlan(p *project.Project) (*Plan, error) {
 // only the durable snapshot may preserve an identity.
 func BuildPlanForChapters(p *project.Project, incoming []*manuscript.Chapter) (*Plan, error) {
 	incoming = cloneWithoutParagraphIDs(incoming)
-	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	repo, err := manuscriptrepo.OpenReadOnly(p.Path(project.StoryDBPath))
 	if err != nil {
 		return nil, err
 	}

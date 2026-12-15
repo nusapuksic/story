@@ -1,6 +1,7 @@
 package importmd
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
 )
@@ -176,6 +178,72 @@ func TestImportManifestMissingFileFails(t *testing.T) {
 	}
 	if _, err := os.Stat(p.Path(project.TOCPath)); !errors.Is(err, os.ErrNotExist) {
 		t.Error("canonical manuscript changed after failed import")
+	}
+}
+
+func TestImportManifestUsesResolvedPathForReadAndPreservation(t *testing.T) {
+	p := newTestProject(t)
+	source := t.TempDir()
+	chapters := filepath.Join(source, "chapters")
+	if err := os.Mkdir(chapters, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const chapter = "# Journey\n\nMara travels.\n"
+	if err := os.WriteFile(filepath.Join(chapters, "journey.md"), []byte(chapter), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "version = 1\n[[chapter]]\nfile = 'chapters\\journey.md'\n"
+	if err := os.WriteFile(filepath.Join(source, "toc.toml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Run(p, source, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Chapters != 1 || result.Paragraphs != 1 {
+		t.Fatalf("import result = %+v", result)
+	}
+	data, err := os.ReadFile(p.Path(filepath.Join(project.SourceOriginalDir, result.RunID, "journey.md")))
+	if err != nil || string(data) != chapter {
+		t.Fatalf("preserved chapter = %q, %v", data, err)
+	}
+}
+
+func TestImportRequiresStorageUpgradeBeforePublishing(t *testing.T) {
+	p := newTestProject(t)
+	storage := p.Path(project.StoryDBPath)
+	db, err := sql.Open("sqlite", storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Restore the version 5 schema for an empty project.
+	_, fixtureErr := db.Exec(`ALTER TABLE sync_runs DROP COLUMN content_signature;
+		DELETE FROM schema_migrations WHERE version = 6;`)
+	closeErr := db.Close()
+	if err := errors.Join(fixtureErr, closeErr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(p, "testdata/ordered", Options{}); !errors.Is(err, manuscriptrepo.ErrStorageUpgradeRequired) {
+		t.Fatalf("import error = %v, want explicit storage upgrade", err)
+	}
+	if _, err := os.Stat(p.Path(project.TOCPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed import published a TOC: %v", err)
+	}
+	for _, dir := range []string{project.ChaptersDir, project.SourceOriginalDir} {
+		entries, err := os.ReadDir(p.Path(dir))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("failed import changed %s: %v, %v", dir, entries, err)
+		}
+	}
+	repo, err := manuscriptrepo.Upgrade(storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(p, "testdata/ordered", Options{}); err != nil {
+		t.Fatalf("import after explicit upgrade: %v", err)
 	}
 }
 

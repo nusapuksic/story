@@ -80,7 +80,7 @@ func (s *Service) catalogSignature() (string, error) {
 }
 
 func (s *Service) CandidateFreshness(record candidate.Record) (string, error) {
-	repo, err := s.repository()
+	repo, err := s.readRepository()
 	if err != nil {
 		return "", err
 	}

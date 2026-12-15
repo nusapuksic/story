@@ -7,12 +7,25 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/nusapuksic/story/internal/pathpolicy"
 
 	_ "modernc.org/sqlite"
 )
 
 // ErrNotFound is returned when a requested row does not exist.
 var ErrNotFound = errors.New("not found")
+
+var (
+	ErrProjectionMissing         = errors.New("projection_missing: run story index rebuild")
+	ErrProjectionUpgradeRequired = errors.New("projection_upgrade_required: run story index rebuild")
+	ErrInvalidProjection         = errors.New("invalid projection")
+)
 
 // Store wraps the SQLite index database.
 type Store struct {
@@ -175,7 +188,16 @@ CREATE INDEX IF NOT EXISTS reverse_index_refs_chapter ON reverse_index_refs(chap
 
 // Open opens (creating if necessary) the SQLite index at path.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	dsn := path
+	if path != ":memory:" {
+		checked, err := pathpolicy.Resolve(filepath.Dir(path), filepath.Base(path))
+		if err != nil {
+			return nil, err
+		}
+		path = checked
+		dsn = indexDSN(path, "rwc")
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open index %s: %w", path, err)
 	}
@@ -202,6 +224,93 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate index %s: %w", path, err)
 	}
 	return &Store{db: db}, nil
+}
+
+// OpenReadOnly opens a current projection without creating, migrating or
+// repairing it. Projection repair belongs to an explicit Rebuild operation.
+func OpenReadOnly(path string) (*Store, error) {
+	checked, err := pathpolicy.Resolve(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	path = checked
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("open index %s: %w", path, ErrProjectionMissing)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("stat index %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("index %s: %w: not a regular file", path, ErrInvalidProjection)
+	}
+	db, err := sql.Open("sqlite", indexDSN(path, "ro"))
+	if err != nil {
+		return nil, fmt.Errorf("open index %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := checkProjectionSchema(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open index %s: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+func indexDSN(path, mode string) string {
+	uriPath := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	return (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=" + mode}).String()
+}
+
+func checkProjectionSchema(db *sql.DB) error {
+	var legacyMentions int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='mentions'`).Scan(&legacyMentions); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidProjection, err)
+	}
+	if legacyMentions != 0 {
+		return ErrProjectionUpgradeRequired
+	}
+	// A projection has no durable schema version. Check the columns consumed by
+	// all current read adapters, without running CREATE, ALTER or DROP statements.
+	columnsByTable := map[string]string{
+		"projects":                 "project_id,title,language",
+		"imports":                  "run_id,type,source_path,imported_at,chapters,paragraphs,status",
+		"chapters":                 "id,ordinal,title,file,source_key",
+		"blocks":                   "chapter_id,ordinal,block_type,paragraph_id",
+		"paragraphs":               "id,chapter_id,ordinal,block_type,text,text_hash,source_file,source_line_start,source_line_end",
+		"scenes":                   "id,chapter_id,paragraph_start,paragraph_end,ordinal,boundary_source,status",
+		"scene_cards":              "scene_id,title,summary,evidence_json,generation_run,generation_model,prompt_version,status,raw_json",
+		"summaries":                "record_id,record_type,chapter_id,chapter_title,summary,themes_json,unresolved_json,evidence_json,source_records_json,character_final_states_json,generation_run,generation_model,prompt_version,generated_at,character_roles_hash,status,raw_json",
+		"entities":                 "id,chapter_id,type,canonical_name,aliases_json,evidence_json,generation_run,generation_model,prompt_version,status,raw_json",
+		"occurrences":              "entity_id,chapter_id,scene_id,surface_texts_json,source_fields_json,confidence,generation_run,generation_model,prompt_version,status,raw_json",
+		"chapter_entity_snapshots": "chapter_id,entity_count,occurrence_count,committed_at",
+		"model_runs":               "run_id,run_type,started_at,finished_at,status,model,prompt_ver",
+		"chapter_scene_snapshots":  "chapter_id,committed_at",
+		"reverse_index_terms":      "term_type,term,occurrence_count",
+		"reverse_index_refs":       "term_type,term,scene_id,chapter_id,source_field,weight,raw_value",
+		"paragraphs_fts":           "id,chapter_id,text",
+		"scene_cards_fts":          "scene_id,title,summary",
+		"summaries_fts":            "record_id,summary,themes,unresolved",
+		"entities_fts":             "id,canonical_name,aliases,type",
+	}
+	tables := make([]string, 0, len(columnsByTable))
+	for table := range columnsByTable {
+		tables = append(tables, table)
+	}
+	sort.Strings(tables)
+	for _, table := range tables {
+		columns := columnsByTable[table]
+		rows, err := db.Query("SELECT " + columns + " FROM " + table + " LIMIT 0")
+		if err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrProjectionUpgradeRequired, table, err)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying database.

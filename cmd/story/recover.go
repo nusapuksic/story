@@ -1,22 +1,14 @@
 package main
 
-import (
-	"fmt"
-
-	"github.com/spf13/cobra"
-
-	"github.com/nusapuksic/story/internal/recovery"
-	"github.com/nusapuksic/story/internal/reviewlog"
-)
+import "github.com/spf13/cobra"
 
 func newRecoverCmd() *cobra.Command {
 	return &cobra.Command{Use: "recover", Short: "Recover an interrupted replacement import", Args: cobra.NoArgs, RunE: func(_ *cobra.Command, _ []string) error {
-		release, err := reviewlog.LockProject(flags.projectDir)
+		service, err := openWorkspace(nil, nil)
 		if err != nil {
-			return fmt.Errorf("lock project for recovery: %w", err)
+			return err
 		}
-		defer release()
-		if err := recovery.Recover(flags.projectDir); err != nil {
+		if err := service.Recover(); err != nil {
 			return err
 		}
 		if !flags.jsonOut {

@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 var ErrRecoveryRequired = errors.New("project recovery required")
@@ -42,7 +45,10 @@ func Write(projectDir string, journal Journal) error {
 	if journal.Version == 0 {
 		journal.Version = 1
 	}
-	if !validKind(journal.Kind) || journal.RunID == "" || !validState(journal.State) || !validRelative(journal.StageDir) || !validRelative(journal.BackupDir) {
+	if err := validateJournal(projectDir, journal); err != nil {
+		return fmt.Errorf("write recovery journal: %w", err)
+	}
+	if !validKind(journal.Kind) || !validState(journal.State) {
 		return errors.New("write recovery journal: invalid journal")
 	}
 	path := Path(projectDir, journal.RunID)
@@ -84,6 +90,11 @@ func Check(projectDir string) error {
 		return err
 	}
 	for _, journal := range journals {
+		if err := preflightRollback(projectDir, journal); err != nil {
+			return err
+		}
+	}
+	for _, journal := range journals {
 		if journal.State != StateComplete && journal.State != StateRolledBack {
 			return fmt.Errorf("%w: %s %s is %s; run story recover", ErrRecoveryRequired, journal.Kind, journal.RunID, journal.State)
 		}
@@ -94,9 +105,23 @@ func Check(projectDir string) error {
 // Recover restores pre-replacement files before the database is committed.
 // It is safe to repeat and never silently repairs a post-commit operation.
 func Recover(projectDir string) error {
+	for _, rel := range []string{"manuscript", "story.sqlite", "story.toml", ".story/index.sqlite"} {
+		resolved, err := pathpolicy.Resolve(projectDir, rel)
+		if err != nil {
+			return err
+		}
+		if err := pathpolicy.CheckTree(resolved); err != nil {
+			return err
+		}
+	}
 	journals, err := journals(projectDir)
 	if err != nil {
 		return err
+	}
+	for _, journal := range journals {
+		if err := preflightRollback(projectDir, journal); err != nil {
+			return err
+		}
 	}
 	for _, journal := range journals {
 		if journal.State == StateComplete || journal.State == StateRolledBack {
@@ -129,7 +154,13 @@ func Recover(projectDir string) error {
 }
 
 func journals(projectDir string) ([]Journal, error) {
-	dir := filepath.Join(projectDir, "source", "import-records")
+	dir, err := pathpolicy.Resolve(projectDir, "source/import-records")
+	if err != nil {
+		return nil, err
+	}
+	if err := pathpolicy.CheckTree(dir); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -153,8 +184,11 @@ func journals(projectDir string) ([]Journal, error) {
 		if err := json.Unmarshal(data, &journal); err != nil {
 			return nil, fmt.Errorf("read recovery journal %s: %w", entry.Name(), err)
 		}
-		if journal.RunID != entry.Name() || journal.Version != 1 || !validKind(journal.Kind) || !validState(journal.State) || !validRelative(journal.StageDir) || !validRelative(journal.BackupDir) {
+		if journal.RunID != entry.Name() || journal.Version != 1 || !validKind(journal.Kind) || !validState(journal.State) {
 			return nil, fmt.Errorf("read recovery journal %s: invalid journal", entry.Name())
+		}
+		if err := validateJournal(projectDir, journal); err != nil {
+			return nil, fmt.Errorf("read recovery journal %s: %w", entry.Name(), err)
 		}
 		result = append(result, journal)
 	}
@@ -169,12 +203,50 @@ func rollbackFiles(projectDir string, journal Journal) error {
 	chapters := filepath.Join(projectDir, "manuscript", "chapters")
 	toc := filepath.Join(projectDir, "manuscript", "toc.toml")
 	backup := filepath.Join(projectDir, filepath.FromSlash(journal.BackupDir))
-	_ = os.RemoveAll(chapters)
-	_ = os.Remove(toc)
-	if err := restoreIfExists(filepath.Join(backup, "chapters"), chapters); err != nil {
-		return err
+	for _, pair := range [][2]string{{filepath.Join(backup, "chapters"), chapters}, {filepath.Join(backup, "toc.toml"), toc}} {
+		if _, err := os.Stat(pair[0]); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(pair[1]); err != nil {
+			return err
+		}
+		if err := restoreIfExists(pair[0], pair[1]); err != nil {
+			return err
+		}
 	}
-	return restoreIfExists(filepath.Join(backup, "toc.toml"), toc)
+	return nil
+}
+
+func preflightRollback(root string, journal Journal) error {
+	if journal.State == StatePrepared || journal.State == StateComplete || journal.State == StateRolledBack || journal.State == StateDatabaseCommitted {
+		return nil
+	}
+	backup := filepath.Join(root, filepath.FromSlash(journal.BackupDir))
+	required := []string{"chapters", "toc.toml"}
+	if journal.Kind == "legacy-migration" {
+		required = []string{"manuscript/chapters", "manuscript/toc.toml", "story.toml"}
+	}
+	for _, rel := range required {
+		path, err := pathpolicy.Resolve(backup, rel)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(path)
+		// An installing replacement can have stopped before its first rename.
+		// Missing backups in that state leave their original component intact.
+		if errors.Is(err, os.ErrNotExist) && journal.Kind == "import-replacement" && journal.State == StateInstalling {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w: required rollback backup %s: %v", ErrRecoveryRequired, rel, err)
+		}
+		if (filepath.Base(rel) == "chapters" && !info.IsDir()) || (filepath.Base(rel) != "chapters" && !info.Mode().IsRegular()) {
+			return fmt.Errorf("%w: wrong rollback backup type for %s", ErrRecoveryRequired, rel)
+		}
+	}
+	return nil
 }
 
 func rollbackMigration(projectDir string, journal Journal) error {
@@ -259,8 +331,30 @@ func restoreIfExists(source, destination string) error {
 	return os.Rename(source, destination)
 }
 func validRelative(value string) bool {
-	clean := filepath.Clean(value)
-	return value != "" && !filepath.IsAbs(value) && filepath.ToSlash(clean) == value && clean != "." && clean != ".." && len(clean) > 2
+	normalized, err := pathpolicy.NormalizeRelative(value)
+	return err == nil && normalized == value
+}
+
+func validateJournal(root string, journal Journal) error {
+	run, err := pathpolicy.NormalizeRelative(journal.RunID)
+	if err != nil || strings.Contains(run, "/") {
+		return fmt.Errorf("%w: invalid recovery run ID", pathpolicy.ErrPathNotAllowed)
+	}
+	prefix := "source/import-records/" + run + "/"
+	for _, rel := range []string{journal.StageDir, journal.BackupDir} {
+		if !validRelative(rel) || !strings.HasPrefix(rel, prefix) {
+			return fmt.Errorf("%w: recovery path must belong to its run", pathpolicy.ErrPathNotAllowed)
+		}
+		resolved, err := pathpolicy.Resolve(root, rel)
+		if err != nil {
+			return err
+		}
+		if err := pathpolicy.CheckTree(resolved); err != nil {
+			return err
+		}
+	}
+	_, err = pathpolicy.Resolve(root, "source/import-records/"+run+"/transaction.json")
+	return err
 }
 func validState(value string) bool {
 	switch value {

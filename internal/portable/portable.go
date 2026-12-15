@@ -24,7 +24,9 @@ import (
 	"github.com/nusapuksic/story/internal/authorcontext"
 	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/candidatebinding"
+	"github.com/nusapuksic/story/internal/config"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/store"
 )
@@ -34,6 +36,16 @@ const (
 	LegacyFormatVersion = "story-portable-v1"
 )
 const durableJSONLPath = "durable/database.jsonl"
+
+var canonicalExportDirs = []string{
+	project.SourceOriginalDir,
+	project.ImportRecordsDir,
+	project.ManuscriptDir,
+	project.ModelDir,
+	project.ReviewsDir,
+	project.PromptsDir,
+	"author",
+}
 
 // Manifest is intentionally small and deterministic.  File content, rather
 // than export timestamps, is covered by hashes so unchanged projects export
@@ -50,6 +62,9 @@ var ErrInvalidExport = errors.New("invalid portable export")
 
 // Export writes a verified portable snapshot to an empty directory.
 func Export(p *project.Project, destination string) (Manifest, error) {
+	if err := validateCopyBoundary(p, destination); err != nil {
+		return Manifest{}, err
+	}
 	if err := authorcontext.Validate(p.Dir); err != nil {
 		return Manifest{}, fmt.Errorf("export author context: %w", err)
 	}
@@ -103,6 +118,25 @@ func Export(p *project.Project, destination string) (Manifest, error) {
 // Verify checks the manifest, file hashes, and that the durable project can
 // be opened without mutating it.
 func Verify(directory string) (Manifest, error) {
+	manifest, err := readExportManifest(directory)
+	if err != nil {
+		return Manifest{}, err
+	}
+	temporary, cleanUp, err := portableScratch("story-portable-verify-")
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer cleanUp()
+	if err := verifyExportPayload(directory, filepath.Join(temporary, project.StoryDBPath), manifest); err != nil {
+		return Manifest{}, err
+	}
+	return manifest, nil
+}
+
+func readExportManifest(directory string) (Manifest, error) {
+	if err := pathpolicy.CheckTree(directory); err != nil {
+		return Manifest{}, err
+	}
 	manifest, err := readManifest(directory)
 	if err != nil {
 		return Manifest{}, err
@@ -113,88 +147,134 @@ func Verify(directory string) (Manifest, error) {
 	if len(manifest.Files) == 0 {
 		return Manifest{}, fmt.Errorf("verify export: %w: no payload files", ErrInvalidExport)
 	}
-	for rel, expected := range manifest.Files {
-		if !safeRelative(rel) {
-			return Manifest{}, fmt.Errorf("verify export: %w: unsafe path %q", ErrInvalidExport, rel)
-		}
-		actual, err := fileHash(filepath.Join(directory, filepath.FromSlash(rel)))
-		if err != nil {
-			return Manifest{}, fmt.Errorf("verify export %s: %w", rel, err)
-		}
-		if actual != expected {
-			return Manifest{}, fmt.Errorf("verify export %s: %w", rel, ErrInvalidExport)
+	for rel := range manifest.Files {
+		if !portablePayloadPath(rel) {
+			return Manifest{}, fmt.Errorf("verify export: %w: invalid payload path %q", ErrInvalidExport, rel)
 		}
 	}
 	if _, ok := manifest.Files[durableJSONLPath]; !ok {
 		return Manifest{}, fmt.Errorf("verify export: %w: missing %s", ErrInvalidExport, durableJSONLPath)
 	}
-	if _, ok := manifest.Files["story.toml"]; !ok {
-		return Manifest{}, fmt.Errorf("verify export: %w: missing story.toml", ErrInvalidExport)
+	if _, ok := manifest.Files[config.FileName]; !ok {
+		return Manifest{}, fmt.Errorf("verify export: %w: missing %s", ErrInvalidExport, config.FileName)
 	}
-	if err := authorcontext.Validate(directory); err != nil {
-		return Manifest{}, fmt.Errorf("verify export: %w: author context: %v", ErrInvalidExport, err)
-	}
-	// Validate the same candidate/selection state that Restore will copy. A
-	// reserved canonical journal cannot exist outside the hashed manifest.
-	for _, rel := range []string{candidate.Path, candidate.SelectionsPath} {
+	for _, rel := range []string{authorcontext.RelativePath, candidate.Path, candidate.SelectionsPath} {
 		if _, err := os.Stat(filepath.Join(directory, filepath.FromSlash(rel))); err == nil {
 			if _, listed := manifest.Files[rel]; !listed {
-				return Manifest{}, fmt.Errorf("verify export: %w: unlisted canonical candidate journal %s", ErrInvalidExport, rel)
+				return Manifest{}, fmt.Errorf("verify export: %w: unlisted canonical journal %s", ErrInvalidExport, rel)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return Manifest{}, fmt.Errorf("verify export: %w: candidate journal: %v", ErrInvalidExport, err)
+			return Manifest{}, fmt.Errorf("verify export: %w: canonical journal: %v", ErrInvalidExport, err)
 		}
-	}
-	if err := candidate.Validate(directory); err != nil {
-		return Manifest{}, fmt.Errorf("verify export: %w: analysis candidates: %v", ErrInvalidExport, err)
-	}
-	metadata, counts, err := validateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), manifest.ProjectID, manifest.StorageFormat, manifest.Format)
-	if err != nil || metadata.ProjectID != manifest.ProjectID || metadata.StorageFormat != manifest.StorageFormat || !equalCounts(counts, manifest.Counts) {
-		if err != nil {
-			return Manifest{}, fmt.Errorf("verify durable JSONL: %w", err)
-		}
-		return Manifest{}, fmt.Errorf("verify export: %w: durable database metadata or counts differ", ErrInvalidExport)
 	}
 	return manifest, nil
 }
 
-// Restore copies an export into a new empty project directory, verifies it
-// before and after the copy, and reconstructs the disposable search index.
+func verifyExportPayload(directory, databasePath string, manifest Manifest) error {
+	for rel, expected := range manifest.Files {
+		actual, err := fileHash(filepath.Join(directory, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("verify export %s: %w", rel, err)
+		}
+		if actual != expected {
+			return fmt.Errorf("verify export %s: %w", rel, ErrInvalidExport)
+		}
+	}
+	p, err := project.OpenInspect(directory)
+	if err != nil {
+		return fmt.Errorf("verify export: %w: %w", ErrInvalidExport, err)
+	}
+	if p.Config.ProjectID != manifest.ProjectID {
+		return fmt.Errorf("verify export: %w: project configuration identity differs from manifest", ErrInvalidExport)
+	}
+	if err := authorcontext.Validate(directory); err != nil {
+		return fmt.Errorf("verify export: %w: author context: %v", ErrInvalidExport, err)
+	}
+	if err := candidate.Validate(directory); err != nil {
+		return fmt.Errorf("verify export: %w: analysis candidates: %v", ErrInvalidExport, err)
+	}
+	records, counts, err := decodeDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), manifest.Format)
+	if err != nil {
+		return fmt.Errorf("verify durable JSONL: %w", err)
+	}
+	metadata, err := hydrateDurable(databasePath, manifest.ProjectID, manifest.StorageFormat, records)
+	if err != nil {
+		return fmt.Errorf("verify durable JSONL: %w", err)
+	}
+	if metadata.ProjectID != manifest.ProjectID || metadata.StorageFormat != manifest.StorageFormat || !equalCounts(counts, manifest.Counts) {
+		return fmt.Errorf("verify export: %w: durable database metadata or counts differ", ErrInvalidExport)
+	}
+	if err := validateCandidateBindings(directory, databasePath); err != nil {
+		return fmt.Errorf("verify export: %w: analysis candidate bindings: %v", ErrInvalidExport, err)
+	}
+	return nil
+}
+
+// Restore verifies a private snapshot of an export before copying it into a
+// new empty project directory and reconstructing the disposable search index.
 func Restore(directory, into string) (*project.Project, error) {
-	manifest, err := Verify(directory)
+	if err := pathpolicy.Disjoint(directory, into); err != nil {
+		return nil, err
+	}
+	manifest, err := readExportManifest(directory)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireEmpty(into); err != nil {
+	snapshot, cleanUp, err := portableScratch("story-portable-restore-")
+	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(into, 0o755); err != nil {
-		return nil, fmt.Errorf("create restore directory: %w", err)
-	}
+	defer cleanUp()
 	keys := sortedKeys(manifest.Files)
+	for _, rel := range keys {
+		name := filepath.FromSlash(rel)
+		if err := copyFile(filepath.Join(directory, name), filepath.Join(snapshot, name)); err != nil {
+			return nil, fmt.Errorf("stage restore file %s: %w", rel, err)
+		}
+	}
+	databasePath := filepath.Join(snapshot, project.StoryDBPath)
+	if err := verifyExportPayload(snapshot, databasePath, manifest); err != nil {
+		return nil, err
+	}
+	unlock, err := project.LockForProvisioning(into, true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	for _, rel := range keys {
 		if rel == durableJSONLPath {
 			continue
 		}
-		if err := copyFile(filepath.Join(directory, filepath.FromSlash(rel)), filepath.Join(into, filepath.FromSlash(rel))); err != nil {
+		name := filepath.FromSlash(rel)
+		if err := copyFile(filepath.Join(snapshot, name), filepath.Join(into, name)); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", rel, err)
 		}
+	}
+	if err := copyFile(databasePath, filepath.Join(into, project.StoryDBPath)); err != nil {
+		return nil, fmt.Errorf("restore durable database: %w", err)
 	}
 	p, err := project.OpenInspect(into)
 	if err != nil {
 		return nil, fmt.Errorf("open restored project: %w", err)
 	}
-	metadata, err := hydrateDurable(filepath.Join(directory, filepath.FromSlash(durableJSONLPath)), p.Path(project.StoryDBPath), manifest.ProjectID, manifest.StorageFormat, manifest.Format)
-	if err != nil {
-		return nil, err
-	}
-	if p.Config.ProjectID != manifest.ProjectID || metadata.ProjectID != manifest.ProjectID || metadata.StorageFormat != manifest.StorageFormat {
-		return nil, fmt.Errorf("restore export: %w: project metadata differs from manifest", ErrInvalidExport)
-	}
 	if err := store.Rebuild(p); err != nil {
 		return nil, fmt.Errorf("rebuild restored index: %w", err)
 	}
 	return p, nil
+}
+
+func portableScratch(prefix string) (string, func(), error) {
+	created, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	cleanUp := func() { _ = os.RemoveAll(created) }
+	resolved, err := filepath.EvalSymlinks(created)
+	if err != nil {
+		cleanUp()
+		return "", nil, err
+	}
+	return resolved, cleanUp, nil
 }
 
 type tableSpec struct {
@@ -339,12 +419,7 @@ func decodeDurable(path, format string) (map[string][]map[string]any, map[string
 	return records, counts, nil
 }
 
-func hydrateDurable(jsonlPath, databasePath, projectID, storageFormat, format string) (manuscriptrepo.ProjectMetadata, error) {
-	records, _, err := decodeDurable(jsonlPath, format)
-	if err != nil {
-		return manuscriptrepo.ProjectMetadata{}, err
-	}
-	_ = os.Remove(databasePath)
+func hydrateDurable(databasePath, projectID, storageFormat string, records map[string][]map[string]any) (manuscriptrepo.ProjectMetadata, error) {
 	repo, err := manuscriptrepo.Initialize(databasePath, manuscriptrepo.ProjectMetadata{ProjectID: projectID, StorageFormat: storageFormat})
 	if err != nil {
 		return manuscriptrepo.ProjectMetadata{}, err
@@ -454,32 +529,8 @@ func valuesFor(spec tableSpec, row map[string]any) ([]any, error) {
 	return values, nil
 }
 
-func validateDurable(jsonlPath, projectID, storageFormat, format string) (manuscriptrepo.ProjectMetadata, map[string]int, error) {
-	_, counts, err := decodeDurable(jsonlPath, format)
-	if err != nil {
-		return manuscriptrepo.ProjectMetadata{}, nil, err
-	}
-	temporary, err := os.MkdirTemp("", "story-portable-verify-")
-	if err != nil {
-		return manuscriptrepo.ProjectMetadata{}, nil, err
-	}
-	defer os.RemoveAll(temporary)
-	metadata, err := hydrateDurable(jsonlPath, filepath.Join(temporary, project.StoryDBPath), projectID, storageFormat, format)
-	if err != nil {
-		return manuscriptrepo.ProjectMetadata{}, nil, err
-	}
-	// The durable stream always lives at durable/database.jsonl. Validate its
-	// candidate files against the hydrated database before Restore can create
-	// a destination, including bindings that file hashes alone cannot prove.
-	artifactDir := filepath.Dir(filepath.Dir(jsonlPath))
-	if err := validateCandidateBindings(artifactDir, filepath.Join(temporary, project.StoryDBPath)); err != nil {
-		return manuscriptrepo.ProjectMetadata{}, nil, fmt.Errorf("%w: analysis candidate bindings: %v", ErrInvalidExport, err)
-	}
-	return metadata, counts, err
-}
-
 func validateCandidateBindings(artifactDir, databasePath string) error {
-	repo, err := manuscriptrepo.Open(databasePath)
+	repo, err := manuscriptrepo.OpenReadOnly(databasePath)
 	if err != nil {
 		return err
 	}
@@ -497,7 +548,7 @@ func equalCounts(a, b map[string]int) bool {
 }
 
 func durableMetadata(p *project.Project) (manuscriptrepo.ProjectMetadata, error) {
-	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	repo, err := manuscriptrepo.OpenReadOnly(p.Path(project.StoryDBPath))
 	if err != nil {
 		return manuscriptrepo.ProjectMetadata{}, fmt.Errorf("open durable database: %w", err)
 	}
@@ -513,6 +564,9 @@ func durableMetadata(p *project.Project) (manuscriptrepo.ProjectMetadata, error)
 // export it has no interchange manifest, but it is still self-contained and
 // excludes disposable caches and lock files.
 func Backup(p *project.Project, destination string) error {
+	if err := validateCopyBoundary(p, destination); err != nil {
+		return err
+	}
 	if err := requireEmpty(destination); err != nil {
 		return err
 	}
@@ -539,8 +593,8 @@ func Backup(p *project.Project, destination string) error {
 }
 
 func exportPaths(p *project.Project) ([]string, error) {
-	paths := []string{"story.toml"}
-	for _, root := range []string{project.SourceOriginalDir, project.ImportRecordsDir, project.ManuscriptDir, project.ModelDir, project.ReviewsDir, project.PromptsDir, "author"} {
+	paths := []string{config.FileName}
+	for _, root := range canonicalExportDirs {
 		dir := p.Path(root)
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 			continue
@@ -593,6 +647,9 @@ func readManifest(directory string) (Manifest, error) {
 }
 
 func requireEmpty(directory string) error {
+	if err := pathpolicy.CheckPath(directory); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -607,6 +664,12 @@ func requireEmpty(directory string) error {
 }
 
 func copyTree(source, destination string) error {
+	if err := pathpolicy.CheckTree(source); err != nil {
+		return err
+	}
+	if err := pathpolicy.CheckPath(destination); err != nil {
+		return err
+	}
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -626,6 +689,12 @@ func copyTree(source, destination string) error {
 }
 
 func copyFile(source, destination string) error {
+	if err := pathpolicy.CheckPath(source); err != nil {
+		return err
+	}
+	if err := pathpolicy.CheckPath(destination); err != nil {
+		return err
+	}
 	in, err := os.Open(source)
 	if err != nil {
 		return err
@@ -641,7 +710,7 @@ func copyFile(source, destination string) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return err
 	}
@@ -654,6 +723,9 @@ func copyFile(source, destination string) error {
 }
 
 func fileHash(path string) (string, error) {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return "", err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -666,9 +738,39 @@ func fileHash(path string) (string, error) {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func safeRelative(path string) bool {
-	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(path)))
-	return clean != "." && !strings.HasPrefix(clean, "../") && !strings.Contains(clean, "/../") && !filepath.IsAbs(path)
+func portablePayloadPath(value string) bool {
+	normalized, err := pathpolicy.NormalizeRelative(value)
+	if err != nil || normalized != value {
+		return false
+	}
+	if value == config.FileName || value == durableJSONLPath {
+		return true
+	}
+	for _, dir := range canonicalExportDirs {
+		if strings.HasPrefix(value, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateCopyBoundary(p *project.Project, destination string) error {
+	if err := pathpolicy.Disjoint(p.Dir, destination); err != nil {
+		return err
+	}
+	if err := project.ValidatePaths(p.Dir); err != nil {
+		return err
+	}
+	for _, rel := range []string{"story.toml", project.StoryDBPath, project.SourceOriginalDir, project.ImportRecordsDir, project.ManuscriptDir, project.ModelDir, project.ReviewsDir, project.PromptsDir, "author"} {
+		source, err := pathpolicy.Resolve(p.Dir, rel)
+		if err != nil {
+			return err
+		}
+		if err := pathpolicy.CheckTree(source); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sortedKeys(values map[string]string) []string {

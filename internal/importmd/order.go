@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 // Typed failures mapped to CLI exit codes by the command layer.
@@ -108,6 +109,9 @@ func findManifest(folder, tocPath string) (string, error) {
 
 // loadManifest reads and validates a source manifest.
 func loadManifest(path string) (Manifest, error) {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return Manifest{}, err
+	}
 	var m Manifest
 	if _, err := toml.DecodeFile(path, &m); err != nil {
 		return Manifest{}, fmt.Errorf("manifest %s: %w", path, err)
@@ -115,15 +119,10 @@ func loadManifest(path string) (Manifest, error) {
 	if len(m.Chapters) == 0 {
 		return Manifest{}, fmt.Errorf("manifest %s: no chapters listed", path)
 	}
-	seen := make(map[string]bool, len(m.Chapters))
 	for i, e := range m.Chapters {
 		if e.File == "" {
 			return Manifest{}, fmt.Errorf("manifest %s: chapter %d has no file", path, i+1)
 		}
-		if seen[e.File] {
-			return Manifest{}, fmt.Errorf("manifest %s: duplicate chapter file %q", path, e.File)
-		}
-		seen[e.File] = true
 	}
 	return m, nil
 }
@@ -135,11 +134,21 @@ func orderFromManifest(folder string, m Manifest, eligible []string) ([]sourceCh
 	var chapters []sourceChapter
 	listed := make(map[string]bool, len(m.Chapters))
 	for _, e := range m.Chapters {
-		path := filepath.Join(folder, filepath.FromSlash(e.File))
+		relative, err := pathpolicy.NormalizeRelative(e.File)
+		if err != nil {
+			return nil, nil, fmt.Errorf("manifest file %q: %w", e.File, err)
+		}
+		if listed[relative] {
+			return nil, nil, fmt.Errorf("manifest lists duplicate chapter file %q", e.File)
+		}
+		path, err := pathpolicy.Resolve(folder, relative)
+		if err != nil {
+			return nil, nil, fmt.Errorf("manifest file %q: %w", e.File, err)
+		}
 		if _, err := os.Stat(path); err != nil {
 			return nil, nil, fmt.Errorf("manifest lists %q but the file does not exist: %w", e.File, err)
 		}
-		listed[e.File] = true
+		listed[relative] = true
 		chapters = append(chapters, sourceChapter{File: e.File, Title: e.Title})
 	}
 	var warnings []string

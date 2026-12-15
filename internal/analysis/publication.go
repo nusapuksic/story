@@ -87,7 +87,7 @@ func checkCompletedPublications(repo *manuscriptrepo.Repository, records []candi
 // ValidatePublications verifies historical bindings without changing task state
 // or treating old-source candidates as current manuscript truth.
 func (s *Service) ValidatePublications() error {
-	repo, err := s.repository()
+	repo, err := s.readRepository()
 	if err != nil {
 		return err
 	}

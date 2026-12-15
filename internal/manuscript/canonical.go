@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 // paragraphMarkerFmt is the legacy paragraph identifier comment format.
@@ -57,7 +59,10 @@ func Render(ch *Chapter) string {
 
 // WriteChapter atomically writes the canonical chapter file under dir.
 func WriteChapter(dir string, ch *Chapter) error {
-	path := filepath.Join(dir, filepath.FromSlash(ch.File))
+	path, err := pathpolicy.Resolve(dir, ch.File)
+	if err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".chapter.*.md")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -92,7 +97,10 @@ func LoadChapterLegacy(manuscriptDir string, entry TOCEntry, sceneBreakMarkers [
 }
 
 func loadChapter(manuscriptDir string, entry TOCEntry, sceneBreakMarkers []string, requireIDs bool) (*Chapter, error) {
-	path := filepath.Join(manuscriptDir, filepath.FromSlash(entry.File))
+	path, err := pathpolicy.Resolve(manuscriptDir, entry.File)
+	if err != nil {
+		return nil, fmt.Errorf("load chapter %s: %w", entry.ID, err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load chapter %s: %w", entry.ID, err)

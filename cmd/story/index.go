@@ -2,8 +2,6 @@ package main
 
 import (
 	"github.com/spf13/cobra"
-
-	"github.com/nusapuksic/story/internal/store"
 )
 
 func newIndexCmd() *cobra.Command {
@@ -16,11 +14,11 @@ func newIndexCmd() *cobra.Command {
 		Short: "Rebuild the SQLite index from the canonical project files",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := openProject()
+			service, err := openWorkspace(nil, nil)
 			if err != nil {
 				return err
 			}
-			if err := store.Rebuild(p); err != nil {
+			if err := service.RebuildIndex(); err != nil {
 				return err
 			}
 			info("Index rebuilt from canonical project files")

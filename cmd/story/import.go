@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nusapuksic/story/internal/importmd"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 )
 
@@ -32,18 +33,26 @@ func newImportMDCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.RequireEmptyBeforeFirst = !ignoreBeforeFirst
-			p, initialized, err := project.OpenOrInit(flags.projectDir, project.InitOptions{
-				Title: opts.Title,
-			})
+			grants := []string{args[0]}
+			if opts.TOC != "" {
+				grants = append(grants, opts.TOC)
+			}
+			service, err := openWorkspace(grants, nil)
+			if err != nil {
+				return err
+			}
+			_, statErr := os.Stat(filepath.Join(flags.projectDir, "story.toml"))
+			initialized := errors.Is(statErr, os.ErrNotExist)
+			res, err := service.Import(args[0], opts, true)
 			if err != nil {
 				return err
 			}
 			if initialized && !flags.jsonOut {
+				p, err := service.Open()
+				if err != nil {
+					return err
+				}
 				info("Initialized project %q (%s) in %s", p.Config.Title, p.Config.ProjectID, flags.projectDir)
-			}
-			res, err := importmd.Run(p, args[0], opts)
-			if err != nil {
-				return err
 			}
 			if flags.jsonOut {
 				return printJSON(map[string]any{
@@ -108,7 +117,11 @@ func newImportReportCmd() *cobra.Command {
 				sort.Strings(runs)
 				runID = runs[len(runs)-1]
 			}
-			data, err := os.ReadFile(filepath.Join(recordsDir, runID, "report.json"))
+			reportPath, err := pathpolicy.Resolve(recordsDir, filepath.Join(runID, "report.json"))
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(reportPath)
 			if err != nil {
 				return fmt.Errorf("read import report %s: %w", runID, err)
 			}

@@ -66,11 +66,21 @@ type RunStatus struct {
 }
 
 func (s *Service) repository() (*manuscriptrepo.Repository, error) {
+	if err := project.ValidatePaths(s.Project.Dir); err != nil {
+		return nil, err
+	}
 	return manuscriptrepo.Open(s.Project.Path(project.StoryDBPath))
 }
 
+func (s *Service) readRepository() (*manuscriptrepo.Repository, error) {
+	if err := project.ValidatePaths(s.Project.Dir); err != nil {
+		return nil, err
+	}
+	return manuscriptrepo.OpenReadOnly(s.Project.Path(project.StoryDBPath))
+}
+
 func (s *Service) Plan(request Request) (Plan, error) {
-	repo, err := s.repository()
+	repo, err := s.readRepository()
 	if err != nil {
 		return Plan{}, err
 	}
@@ -341,7 +351,7 @@ func (s *Service) Submit(taskID, key string, data []byte) error {
 }
 
 func (s *Service) Status(runID string) (RunStatus, error) {
-	repo, err := s.repository()
+	repo, err := s.readRepository()
 	if err != nil {
 		return RunStatus{}, err
 	}
@@ -428,7 +438,7 @@ func (s *Service) validateLegacyContext(run manuscriptrepo.Run) error {
 // ValidateContext is read-only and retains inspection semantics for migrated
 // generic runs that consumed an explicit author-context signature.
 func (s *Service) ValidateContext(runID string) error {
-	repo, err := s.repository()
+	repo, err := s.readRepository()
 	if err != nil {
 		return err
 	}

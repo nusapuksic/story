@@ -33,3 +33,6 @@ go.work.sum
 
 # Builds
 /dist
+
+# Python tooling bytecode
+/tools/__pycache__/

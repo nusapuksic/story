@@ -9,6 +9,7 @@ import (
 
 	"github.com/nusapuksic/story/internal/legacyanalysis"
 	"github.com/nusapuksic/story/internal/project"
+	"github.com/nusapuksic/story/internal/store"
 )
 
 func TestLegacyInspectionAndStatusRetainCommittedRecords(t *testing.T) {
@@ -45,6 +46,9 @@ func TestLegacyInspectionAndStatusRetainCommittedRecords(t *testing.T) {
 	writeJournal("character_roles.jsonl", role,
 		legacyanalysis.CharacterRolesSnapshotRecord{RecordType: "character_roles_snapshot", RunID: "run-legacy", RoleCount: 1},
 		legacyanalysis.CharacterRoleRecord{RecordType: "character_role", CharacterID: "char-interrupted", CanonicalName: "Uncommitted"})
+	if err := store.Rebuild(p); err != nil {
+		t.Fatal(err)
+	}
 	for _, kind := range []string{"character-identities", "character-roles", "principals"} {
 		data, err := phase4CLI(t, p.Dir, "inspect", kind)
 		if err != nil {

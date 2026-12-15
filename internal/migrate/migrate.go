@@ -19,6 +19,7 @@ import (
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/recovery"
 	"github.com/nusapuksic/story/internal/store"
@@ -69,6 +70,9 @@ type resolutionFile struct {
 
 // LoadResolutions reads an explicit author-approved ambiguity resolution.
 func LoadResolutions(path string) ([]Resolution, error) {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read migration resolutions: %w", err)
@@ -100,6 +104,9 @@ func InspectWithResolutions(p *project.Project, resolutions []Resolution) (Previ
 }
 
 func inspect(p *project.Project, resolutions []Resolution, assignReplacementIDs bool) (Preview, []*manuscript.Chapter, error) {
+	if err := project.ValidatePaths(p.Dir); err != nil {
+		return Preview{}, nil, err
+	}
 	if p.Config.Version == 2 {
 		return Preview{}, nil, nil
 	}
@@ -155,7 +162,11 @@ func inspect(p *project.Project, resolutions []Resolution, assignReplacementIDs 
 				preview.Mappings = append(preview.Mappings, mapping)
 			}
 		}
-		data, err := os.ReadFile(p.Path(filepath.Join(project.ManuscriptDir, filepath.FromSlash(entry.File))))
+		chapterPath, err := pathpolicy.Resolve(p.Path(project.ManuscriptDir), entry.File)
+		if err != nil {
+			return Preview{}, nil, err
+		}
+		data, err := os.ReadFile(chapterPath)
 		if err != nil {
 			return Preview{}, nil, err
 		}
@@ -238,6 +249,9 @@ func RunWithResolutions(p *project.Project, dryRun bool, resolutions []Resolutio
 }
 
 func stageMigration(p *project.Project, stage string, chapters []*manuscript.Chapter) error {
+	if err := pathpolicy.CheckTree(stage); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
@@ -253,13 +267,19 @@ func stageMigration(p *project.Project, stage string, chapters []*manuscript.Cha
 		return err
 	}
 	for _, chapter := range chapters {
-		source := p.Path(filepath.Join(project.ManuscriptDir, filepath.FromSlash(chapter.File)))
+		source, err := pathpolicy.Resolve(p.Path(project.ManuscriptDir), chapter.File)
+		if err != nil {
+			return err
+		}
 		data, err := os.ReadFile(source)
 		if err != nil {
 			return err
 		}
 		clean, _ := manuscript.StripLegacyParagraphMarkers(data)
-		target := filepath.Join(manuscriptStage, filepath.FromSlash(chapter.File))
+		target, err := pathpolicy.Resolve(manuscriptStage, chapter.File)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
@@ -306,6 +326,12 @@ func installDatabaseAndConfig(p *project.Project, stage, backup string) error {
 }
 
 func move(source, target string) error {
+	if err := pathpolicy.CheckPath(source); err != nil {
+		return err
+	}
+	if err := pathpolicy.CheckPath(target); err != nil {
+		return err
+	}
 	if _, err := os.Stat(source); err != nil {
 		return err
 	}
@@ -327,6 +353,12 @@ type backupManifest struct {
 }
 
 func createVerifiedBackup(p *project.Project, backup string) error {
+	if err := project.ValidatePaths(p.Dir); err != nil {
+		return err
+	}
+	if err := pathpolicy.CheckTree(backup); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(backup); err != nil {
 		return fmt.Errorf("prepare migration backup: %w", err)
 	}
@@ -384,8 +416,14 @@ func copySnapshotPath(root, backup, rel string, hashes map[string]string) error 
 }
 
 func copySnapshotFile(root, backup, rel string, hashes map[string]string) error {
-	source := filepath.Join(root, filepath.FromSlash(rel))
-	target := filepath.Join(backup, filepath.FromSlash(rel))
+	source, err := pathpolicy.Resolve(root, rel)
+	if err != nil {
+		return err
+	}
+	target, err := pathpolicy.Resolve(backup, rel)
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(source)
 	if err != nil {
 		return err
@@ -402,6 +440,9 @@ func copySnapshotFile(root, backup, rel string, hashes map[string]string) error 
 }
 
 func verifyBackup(backup string) error {
+	if err := pathpolicy.CheckTree(backup); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(filepath.Join(backup, "backup-manifest.json"))
 	if err != nil {
 		return fmt.Errorf("verify migration backup: %w", err)
@@ -411,7 +452,11 @@ func verifyBackup(backup string) error {
 		return errors.New("verify migration backup: invalid manifest")
 	}
 	for rel, expected := range manifest.Files {
-		actual, err := os.ReadFile(filepath.Join(backup, filepath.FromSlash(rel)))
+		resolved, err := pathpolicy.Resolve(backup, rel)
+		if err != nil {
+			return err
+		}
+		actual, err := os.ReadFile(resolved)
 		if err != nil {
 			return fmt.Errorf("verify migration backup %s: %w", rel, err)
 		}
@@ -466,6 +511,9 @@ func writeReport(p *project.Project, preview Preview, runID string) error {
 }
 
 func removeExisting(path string) error {
+	if err := pathpolicy.CheckTree(path); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -475,6 +523,12 @@ func removeExisting(path string) error {
 // CopyFile is retained here for future backup expansion and keeps migration's
 // filesystem boundary explicit.
 func copyFile(source, target string) error {
+	if err := pathpolicy.CheckPath(source); err != nil {
+		return err
+	}
+	if err := pathpolicy.CheckPath(target); err != nil {
+		return err
+	}
 	in, err := os.Open(source)
 	if err != nil {
 		return err

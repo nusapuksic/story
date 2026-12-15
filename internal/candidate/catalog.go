@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
@@ -208,7 +209,10 @@ func CompareViews(left, right View) (Comparison, error) {
 }
 
 func catalogLegacy(projectDir string, events []reviewlog.Event) ([]View, error) {
-	modelPath := filepath.Join(projectDir, "model")
+	modelPath, err := pathpolicy.Resolve(projectDir, "model")
+	if err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(modelPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return []View{}, nil

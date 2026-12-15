@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/recovery"
 	"github.com/nusapuksic/story/internal/syncmanuscript"
@@ -73,6 +74,9 @@ func replaceV2(p *project.Project, runID string, prep *preparedImport, dryRun bo
 }
 
 func stageReplacement(dir string, chapters []*manuscript.Chapter) error {
+	if err := pathpolicy.CheckTree(dir); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}

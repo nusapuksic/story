@@ -13,6 +13,7 @@ import (
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
@@ -88,6 +89,26 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("lock project for import: %w", err)
 	}
 	defer release()
+
+	// An earlier import or migration may have left a recovery journal while
+	// this caller was waiting for the lock.
+	current, err := project.OpenInspect(p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if current.Config.ProjectID != p.Config.ProjectID {
+		return nil, fmt.Errorf("%w: project identity changed before import", project.ErrInvalidProject)
+	}
+	p.Config = current.Config
+
+	if err := pathpolicy.CheckTree(sourcePath); err != nil {
+		return nil, err
+	}
+	if opts.TOC != "" {
+		if err := pathpolicy.CheckPath(opts.TOC); err != nil {
+			return nil, err
+		}
+	}
 
 	runID := ids.NewImportRunID()
 	res := &Result{RunID: runID, DryRun: opts.DryRun}
@@ -165,31 +186,8 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 		return res, nil
 	}
 
-	// Preserve the original source files.
-	if err := preserveOriginals(p, runID, prep.Preserve); err != nil {
+	if err := publishInitialImport(p, runID, prep, opts.Replace); err != nil {
 		return nil, err
-	}
-
-	if err := commitCanonicalManuscript(p, runID, prep.Chapters, opts.Replace); err != nil {
-		return nil, err
-	}
-	// Canonical Markdown is clean in v0.2. Persist the importer-assigned
-	// identities immediately after the staged filesystem commit; the index is
-	// rebuilt from this durable snapshot rather than marker comments. A later
-	// sync/reconciliation command owns replacement revisions and recovery.
-	if p.Config.Version >= 2 {
-		repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
-		if err != nil {
-			return nil, fmt.Errorf("open durable manuscript storage after import: %w", err)
-		}
-		err = repo.StoreBaseline(prep.Chapters)
-		closeErr := repo.Close()
-		if err != nil {
-			return nil, fmt.Errorf("persist durable manuscript baseline: %w", err)
-		}
-		if closeErr != nil {
-			return nil, fmt.Errorf("close durable manuscript storage: %w", closeErr)
-		}
 	}
 
 	// Update the project title when the source provides one.
@@ -222,6 +220,42 @@ func Run(p *project.Project, sourcePath string, opts Options) (*Result, error) {
 		return nil, err
 	}
 	return res, nil
+}
+
+func publishInitialImport(p *project.Project, runID string, prep *preparedImport, replace bool) (retErr error) {
+	var repo *manuscriptrepo.Repository
+	if p.Config.Version >= 2 {
+		var err error
+		repo, err = manuscriptrepo.Open(p.Path(project.StoryDBPath))
+		if err != nil {
+			return fmt.Errorf("open durable manuscript storage before import: %w", err)
+		}
+		defer func() {
+			if err := repo.Close(); err != nil && retErr == nil {
+				retErr = fmt.Errorf("close durable manuscript storage: %w", err)
+			}
+		}()
+		metadata, err := repo.Metadata()
+		if err != nil {
+			return fmt.Errorf("read durable manuscript metadata before import: %w", err)
+		}
+		if metadata.ProjectID != p.Config.ProjectID {
+			return fmt.Errorf("%w: durable project identity differs from configuration", project.ErrInvalidProject)
+		}
+	}
+	if err := preserveOriginals(p, runID, prep.Preserve); err != nil {
+		return err
+	}
+	if err := commitCanonicalManuscript(p, runID, prep.Chapters, replace); err != nil {
+		return err
+	}
+	// The v0.2 index uses the importer-assigned identities in durable storage.
+	if repo != nil {
+		if err := repo.StoreBaseline(prep.Chapters); err != nil {
+			return fmt.Errorf("persist durable manuscript baseline: %w", err)
+		}
+	}
+	return nil
 }
 
 func preserveOriginals(p *project.Project, runID string, files []preserveFile) error {
@@ -303,19 +337,23 @@ func prepareFolderImport(
 	planned := make([]plannedChapter, 0, len(sources))
 	preserve := make([]preserveFile, 0, len(sources)+1)
 	for _, src := range sources {
-		raw, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(src.File)))
+		chapterPath, err := pathpolicy.Resolve(folder, src.File)
+		if err != nil {
+			return nil, fmt.Errorf("resolve chapter source %s: %w", src.File, err)
+		}
+		raw, err := os.ReadFile(chapterPath)
 		if err != nil {
 			return nil, fmt.Errorf("read chapter source %s: %w", src.File, err)
 		}
 		planned = append(planned, plannedChapter{
 			Title:         src.Title,
-			FallbackTitle: titleFromFilename(src.File),
+			FallbackTitle: titleFromFilename(filepath.Base(chapterPath)),
 			SourceKey:     src.File,
 			Content:       string(raw),
 		})
 		preserve = append(preserve, preserveFile{
-			Source: filepath.Join(folder, filepath.FromSlash(src.File)),
-			Name:   filepath.Base(src.File),
+			Source: chapterPath,
+			Name:   filepath.Base(chapterPath),
 		})
 	}
 	if manifestPath != "" {
@@ -479,6 +517,12 @@ func writeJSON(path string, v any) error {
 }
 
 func copyFile(src, dst string) error {
+	if err := pathpolicy.CheckPath(src); err != nil {
+		return err
+	}
+	if err := pathpolicy.CheckPath(dst); err != nil {
+		return err
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err

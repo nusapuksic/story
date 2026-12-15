@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
@@ -229,7 +230,12 @@ func TestInputsRejectUnsafeAndMissingSelectedPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			toc.Chapters[0].File = rel
-			if err := manuscript.SaveTOC(p.Path(project.TOCPath), toc); err != nil {
+			// Bypass the writer's path guard to model an untrusted persisted TOC.
+			var raw strings.Builder
+			if err := toml.NewEncoder(&raw).Encode(toc); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p.Path(project.TOCPath), []byte(raw.String()), 0600); err != nil {
 				t.Fatal(err)
 			}
 			s := loadInputSnapshot(t, p)

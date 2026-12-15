@@ -86,7 +86,7 @@ func TestMigrationBackfillsHistoricalSyncContentSignature(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := Open(path)
+	repo, err := Upgrade(path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,6 +53,9 @@ type ImportRow struct {
 // the canonical project files (story.toml, manuscript/toc.toml and the
 // canonical chapter files).
 func Rebuild(p *project.Project) (retErr error) {
+	if err := project.ValidatePaths(p.Dir); err != nil {
+		return err
+	}
 	if err := authorcontext.Validate(p.Dir); err != nil {
 		return fmt.Errorf("rebuild index: validate author context: %w", err)
 	}
@@ -91,7 +94,7 @@ func Rebuild(p *project.Project) (retErr error) {
 		var chapters []*manuscript.Chapter
 		loadLegacy := p.Config.Version < 2
 		if p.Config.Version >= 2 {
-			repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+			repo, err := manuscriptrepo.OpenReadOnly(p.Path(project.StoryDBPath))
 			if err != nil {
 				return fmt.Errorf("rebuild index: open durable manuscript storage: %w", err)
 			}

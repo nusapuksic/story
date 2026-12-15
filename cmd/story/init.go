@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nusapuksic/story/internal/project"
-	"github.com/nusapuksic/story/internal/store"
+	"github.com/nusapuksic/story/internal/workspace"
 )
 
 func newInitCmd() *cobra.Command {
@@ -18,14 +18,15 @@ func newInitCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := args[0]
-			p, err := project.Init(dir, opts)
+			service, err := workspace.New(dir, workspace.Options{})
+			if err != nil {
+				return err
+			}
+			p, err := service.Init(opts)
 			if errors.Is(err, project.ErrNotEmpty) {
 				return fmt.Errorf("%w: %v", errInvalidArguments, err)
 			}
 			if err != nil {
-				return err
-			}
-			if err := store.Rebuild(p); err != nil {
 				return err
 			}
 			if flags.jsonOut {

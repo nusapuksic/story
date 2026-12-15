@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nusapuksic/story/internal/ids"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/oklog/ulid/v2"
 )
@@ -272,7 +273,10 @@ func latest(events []Entry) map[string]Entry {
 }
 
 func load(projectDir string) ([]Entry, []byte, error) {
-	path := filepath.Join(projectDir, filepath.FromSlash(RelativePath))
+	path, err := pathpolicy.Resolve(projectDir, RelativePath)
+	if err != nil {
+		return nil, nil, err
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Entry{}, nil, nil
@@ -365,6 +369,9 @@ func validateEntry(entry Entry, current map[string]Entry, revisions map[string]b
 var renameJournal = os.Rename
 
 func publish(path string, data []byte) error {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

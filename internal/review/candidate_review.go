@@ -38,7 +38,7 @@ func (s *Service) showCandidate(target string) (Item, error) {
 		if len(record.Citations) == 0 {
 			return item, nil
 		}
-		repo, err := manuscriptrepo.Open(s.Project.Path(project.StoryDBPath))
+		repo, err := manuscriptrepo.OpenReadOnly(s.Project.Path(project.StoryDBPath))
 		if err != nil {
 			return Item{}, err
 		}

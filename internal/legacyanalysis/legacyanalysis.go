@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/reviewlog"
 )
@@ -205,6 +206,9 @@ const (
 )
 
 func ReadLatestCharacterIdentities(path string) ([]CharacterIdentityRecord, *CharacterIdentitiesSnapshotRecord, error) {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return nil, nil, err
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -300,6 +304,9 @@ func ReadEffectiveCharacterIdentities(p *project.Project) ([]CharacterIdentityRe
 }
 
 func ReadLatestCharacterRoles(path string) ([]CharacterRoleRecord, *CharacterRolesSnapshotRecord, error) {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return nil, nil, err
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil

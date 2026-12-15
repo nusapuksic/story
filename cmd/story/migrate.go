@@ -1,20 +1,16 @@
 package main
 
 import (
-	"fmt"
-
 	"github.com/spf13/cobra"
 
 	"github.com/nusapuksic/story/internal/migrate"
-	"github.com/nusapuksic/story/internal/project"
-	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
 func newMigrateCmd() *cobra.Command {
 	var dryRun bool
 	var resolutionsPath string
 	cmd := &cobra.Command{Use: "migrate", Short: "Preview or migrate a legacy v0.1 project", Args: cobra.NoArgs, RunE: func(_ *cobra.Command, _ []string) error {
-		p, err := project.OpenInspect(flags.projectDir)
+		service, err := openWorkspace(nil, nil)
 		if err != nil {
 			return err
 		}
@@ -25,11 +21,11 @@ func newMigrateCmd() *cobra.Command {
 				return err
 			}
 		}
+		preview, err := service.Migrate(dryRun, resolutions)
+		if err != nil {
+			return err
+		}
 		if dryRun {
-			preview, _, err := migrate.InspectWithResolutions(p, resolutions)
-			if err != nil {
-				return err
-			}
 			if flags.jsonOut {
 				return printJSON(preview)
 			}
@@ -42,15 +38,6 @@ func newMigrateCmd() *cobra.Command {
 				}
 			}
 			return nil
-		}
-		release, err := reviewlog.LockProject(p.Dir)
-		if err != nil {
-			return fmt.Errorf("lock project for migration: %w", err)
-		}
-		defer release()
-		preview, err := migrate.RunWithResolutions(p, false, resolutions)
-		if err != nil {
-			return err
 		}
 		if flags.jsonOut {
 			return printJSON(preview)

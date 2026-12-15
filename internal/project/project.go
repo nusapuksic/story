@@ -10,6 +10,7 @@ import (
 	"github.com/nusapuksic/story/internal/config"
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/recovery"
 )
 
@@ -87,16 +88,19 @@ type InitOptions struct {
 }
 
 // Init creates a new project in dir. It fails with ErrNotEmpty when the
-// destination exists and is nonempty, unless opts.Force is set.
+// destination has contents besides its mutation lock, unless opts.Force is set.
+// Callers coordinating initialization with other mutations hold the project lock.
 func Init(dir string, opts InitOptions) (*Project, error) {
-	entries, err := os.ReadDir(dir)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		// created below
-	case err != nil:
-		return nil, fmt.Errorf("init %s: %w", dir, err)
-	case len(entries) > 0 && !opts.Force:
-		return nil, fmt.Errorf("init %s: %w (use --force to initialize anyway)", dir, ErrNotEmpty)
+	if err := ValidatePaths(dir); err != nil {
+		return nil, err
+	}
+	if !opts.Force {
+		if err := requireEmptyProject(dir); err != nil {
+			if errors.Is(err, ErrNotEmpty) {
+				return nil, fmt.Errorf("init %s: %w (use --force to initialize anyway)", dir, err)
+			}
+			return nil, fmt.Errorf("init %s: %w", dir, err)
+		}
 	}
 
 	if opts.Language == "" {
@@ -145,12 +149,15 @@ func Open(dir string) (*Project, error) {
 // OpenInspect opens a project without writing prompts, indexes, or any other
 // canonical state. Read-only CLI and MCP operations use this boundary.
 func OpenInspect(dir string) (*Project, error) {
+	if err := ValidatePaths(dir); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(filepath.Join(dir, config.FileName)); err != nil {
 		return nil, fmt.Errorf("open %s: %w: missing %s", dir, ErrInvalidProject, config.FileName)
 	}
 	cfg, err := config.Load(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w: %v", dir, ErrInvalidProject, err)
+		return nil, fmt.Errorf("open %s: %w: %w", dir, ErrInvalidProject, err)
 	}
 	if err := recovery.Check(dir); err != nil {
 		return nil, fmt.Errorf("open %s: %w", dir, err)
@@ -187,6 +194,9 @@ func (p *Project) Path(rel string) string {
 // ResetModelFiles clears paragraph-derived model records while preserving the
 // canonical model file layout.
 func (p *Project) ResetModelFiles() error {
+	if err := ValidatePaths(p.Dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(p.Path(ModelDir), 0o755); err != nil {
 		return fmt.Errorf("reset model files: %w", err)
 	}
@@ -194,6 +204,26 @@ func (p *Project) ResetModelFiles() error {
 		path := p.Path(filepath.Join(ModelDir, f))
 		if err := os.WriteFile(path, nil, 0o644); err != nil {
 			return fmt.Errorf("reset model file %s: %w", f, err)
+		}
+	}
+	return nil
+}
+
+// ValidatePaths checks canonical authorities before an operation follows their
+// paths. Unrelated files (for example a checkout's .git directory) are outside
+// this inventory; project data may not redirect reads or writes through links.
+// Missing authorities are left for the operation's own validity checks.
+func ValidatePaths(dir string) error {
+	if err := pathpolicy.CheckPath(dir); err != nil {
+		return err
+	}
+	for _, relative := range []string{config.FileName, StoryDBPath, "source", ManuscriptDir, ModelDir, ReviewsDir, PromptsDir, "author", StoryDir} {
+		path, err := pathpolicy.Resolve(dir, relative)
+		if err != nil {
+			return err
+		}
+		if err := pathpolicy.CheckTree(path); err != nil {
+			return err
 		}
 	}
 	return nil

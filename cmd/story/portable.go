@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nusapuksic/story/internal/portable"
-	"github.com/nusapuksic/story/internal/reviewlog"
+	"github.com/nusapuksic/story/internal/workspace"
 )
 
 // newBackupCmd creates an operational, recoverable copy of canonical project
@@ -17,16 +17,11 @@ func newBackupCmd() *cobra.Command {
 		Short: "Copy durable project state to an empty recovery directory",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			p, err := openProject()
+			service, err := openWorkspace(nil, []string{args[0]})
 			if err != nil {
 				return err
 			}
-			release, err := reviewlog.LockProject(p.Dir)
-			if err != nil {
-				return fmt.Errorf("lock project for backup: %w", err)
-			}
-			defer release()
-			if err := portable.Backup(p, args[0]); err != nil {
+			if err := service.Backup(args[0]); err != nil {
 				return err
 			}
 			if flags.jsonOut {
@@ -62,16 +57,11 @@ func newExportCreateCmd() *cobra.Command {
 }
 
 func runExportCreate(destination string) error {
-	p, err := openProject()
+	service, err := openWorkspace(nil, []string{destination})
 	if err != nil {
 		return err
 	}
-	release, err := reviewlog.LockProject(p.Dir)
-	if err != nil {
-		return fmt.Errorf("lock project for export: %w", err)
-	}
-	defer release()
-	manifest, err := portable.Export(p, destination)
+	manifest, err := service.Export(destination)
 	if err != nil {
 		return err
 	}
@@ -111,14 +101,18 @@ func newExportRestoreCmd() *cobra.Command {
 			if into == "" {
 				return fmt.Errorf("--into is required")
 			}
-			p, err := portable.Restore(args[0], into)
+			service, err := workspace.New(into, workspace.Options{SourceRoots: []string{args[0]}})
+			if err != nil {
+				return err
+			}
+			p, err := service.Restore(args[0])
 			if err != nil {
 				return err
 			}
 			if flags.jsonOut {
-				return printJSON(map[string]string{"directory": p.Dir, "project_id": p.Config.ProjectID, "status": "restored"})
+				return printJSON(map[string]string{"directory": into, "project_id": p.Config.ProjectID, "status": "restored"})
 			}
-			info("Restored portable export into %s", p.Dir)
+			info("Restored portable export into %s", into)
 			return nil
 		},
 	}

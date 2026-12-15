@@ -4,10 +4,10 @@ package config
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 // FileName is the name of the project configuration file.
@@ -161,7 +161,10 @@ func Default(projectID, title, language string) Config {
 // Load reads story.toml from the given project directory.
 func Load(projectDir string) (Config, error) {
 	var cfg Config
-	path := filepath.Join(projectDir, FileName)
+	path, err := pathpolicy.Resolve(projectDir, FileName)
+	if err != nil {
+		return Config{}, err
+	}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return Config{}, fmt.Errorf("load %s: %w", path, err)
 	}
@@ -200,7 +203,10 @@ func (c Config) Validate() error {
 
 // Save writes the configuration atomically to story.toml in projectDir.
 func Save(projectDir string, cfg Config) error {
-	path := filepath.Join(projectDir, FileName)
+	path, err := pathpolicy.Resolve(projectDir, FileName)
+	if err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(projectDir, ".story.toml.*")
 	if err != nil {
 		return fmt.Errorf("save %s: %w", path, err)

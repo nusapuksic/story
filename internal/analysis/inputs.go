@@ -9,12 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
-	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/nusapuksic/story/internal/manuscript"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 )
 
@@ -214,53 +213,23 @@ func inputHash(value any) (string, error) {
 	return "sha256:" + hex.EncodeToString(hash[:]), nil
 }
 
-// Normalize separators before validation so Windows drive/UNC/traversal paths
-// are unsafe even when a portable project is inspected on another platform.
+// Use the shared cross-platform boundary for both selected chapter paths and
+// canonical project inputs; callers retain their scoped stale-input errors.
 func safeRelativeInputPath(rel string) (string, error) {
-	rel = strings.ReplaceAll(rel, "\\", "/")
-	if rel == "" || strings.Contains(rel, ":") || path.IsAbs(rel) || filepath.IsAbs(rel) {
-		return "", errors.New("expected a relative project path")
-	}
-	clean := path.Clean(rel)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", errors.New("path escapes its allowed directory")
-	}
-	return clean, nil
+	return pathpolicy.NormalizeRelative(rel)
 }
 
 func readProjectFile(projectDir, rel string) ([]byte, error) {
-	clean, err := safeRelativeInputPath(rel)
+	file, err := pathpolicy.Resolve(projectDir, rel)
 	if err != nil {
 		return nil, err
 	}
-	root, err := filepath.Abs(projectDir)
+	info, err := os.Stat(file)
 	if err != nil {
 		return nil, err
-	}
-	info, err := os.Lstat(root)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, errors.New("project root must be a directory without a symbolic link")
-	}
-	current := root
-	parts := strings.Split(clean, "/")
-	for i, part := range parts {
-		current = filepath.Join(current, part)
-		info, err = os.Lstat(current)
-		if err != nil {
-			return nil, err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("symbolic link in project input path %q", rel)
-		}
-		if i < len(parts)-1 && !info.IsDir() {
-			return nil, fmt.Errorf("non-directory component in input path %q", rel)
-		}
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("input path %q is not a regular file", rel)
 	}
-	return os.ReadFile(current)
+	return os.ReadFile(file)
 }

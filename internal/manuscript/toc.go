@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/BurntSushi/toml"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 // TOC is the authoritative canonical table of contents (manuscript/toc.toml).
@@ -26,17 +27,33 @@ type TOCEntry struct {
 // LoadTOC reads a canonical toc.toml.
 func LoadTOC(path string) (TOC, error) {
 	var t TOC
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return TOC{}, err
+	}
 	if _, err := toml.DecodeFile(path, &t); err != nil {
 		return TOC{}, fmt.Errorf("load %s: %w", path, err)
 	}
 	if t.Version != 1 {
 		return TOC{}, fmt.Errorf("load %s: unsupported toc version %d", path, t.Version)
 	}
+	for _, entry := range t.Chapters {
+		if _, err := pathpolicy.NormalizeRelative(entry.File); err != nil {
+			return TOC{}, fmt.Errorf("load %s: chapter %s: %w", path, entry.ID, err)
+		}
+	}
 	return t, nil
 }
 
 // SaveTOC writes a canonical toc.toml atomically.
 func SaveTOC(path string, t TOC) error {
+	if err := pathpolicy.CheckPath(path); err != nil {
+		return err
+	}
+	for _, entry := range t.Chapters {
+		if _, err := pathpolicy.NormalizeRelative(entry.File); err != nil {
+			return fmt.Errorf("save %s: chapter %s: %w", path, entry.ID, err)
+		}
+	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".toc.toml.*")
 	if err != nil {

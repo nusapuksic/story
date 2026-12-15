@@ -11,12 +11,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/nusapuksic/story/internal/ids"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 
 	_ "modernc.org/sqlite"
 )
@@ -37,6 +39,8 @@ var (
 	ErrNotInitialized = errors.New("durable manuscript repository is not initialized")
 	// ErrUnsupportedSchema indicates data created by a newer Story build.
 	ErrUnsupportedSchema = errors.New("unsupported durable manuscript schema")
+	// ErrStorageUpgradeRequired requires an explicit, locked Upgrade operation.
+	ErrStorageUpgradeRequired = errors.New("storage_upgrade_required: run story project upgrade")
 	// ErrNotFound is returned when a durable run or task does not exist.
 	ErrNotFound = errors.New("durable manuscript record not found")
 	// ErrInvalidState is returned when an operation is incompatible with the
@@ -58,6 +62,23 @@ type ProjectMetadata struct {
 // Repository is a connection to the durable manuscript database.
 type Repository struct {
 	db *sql.DB
+}
+
+// SchemaError describes the on-disk schema without changing it.
+type SchemaError struct {
+	Version int
+	Current int
+}
+
+func (e *SchemaError) Error() string {
+	return fmt.Sprintf("durable schema version %d, current %d: %v", e.Version, e.Current, e.Unwrap())
+}
+
+func (e *SchemaError) Unwrap() error {
+	if e.Version > e.Current {
+		return ErrUnsupportedSchema
+	}
+	return ErrStorageUpgradeRequired
 }
 
 // RunStatus values describe the externally visible host-agent workflow
@@ -136,6 +157,11 @@ func Initialize(path string, metadata ProjectMetadata) (*Repository, error) {
 	if metadata.StorageFormat == "" {
 		metadata.StorageFormat = defaultStorageFormat
 	}
+	checked, err := pathpolicy.Resolve(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	path = checked
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("create durable manuscript repository directory: %w", err)
 	}
@@ -154,19 +180,70 @@ func Initialize(path string, metadata ProjectMetadata) (*Repository, error) {
 	return repo, nil
 }
 
-// Open opens and upgrades an existing durable manuscript repository.
+// Open opens an existing current-schema repository for explicit mutations.
+// It never upgrades storage. Upgrade is a separate caller-locked operation.
 func Open(path string) (*Repository, error) {
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("open durable manuscript repository %s: %w", path, ErrNotInitialized)
-		}
-		return nil, fmt.Errorf("stat durable manuscript repository %s: %w", path, err)
+	return openExisting(path, false, false)
+}
+
+// OpenReadOnly uses SQLite's read-only mode and never creates or upgrades files.
+func OpenReadOnly(path string) (*Repository, error) {
+	return openExisting(path, true, false)
+}
+
+// Upgrade explicitly applies existing migrations. The caller owns the project
+// mutation lock. A successful repository is writable and must be closed.
+func Upgrade(path string) (*Repository, error) {
+	return openExisting(path, false, true)
+}
+
+// SchemaVersion inspects the on-disk migration version without upgrading it.
+func SchemaVersion(path string) (int, error) {
+	path, err := existingPath(path)
+	if err != nil {
+		return 0, err
 	}
-	repo, err := open(path)
+	repo, err := openMode(path, true, false)
+	if err != nil {
+		return 0, err
+	}
+	defer repo.Close()
+	return repo.schemaVersion()
+}
+
+func existingPath(path string) (string, error) {
+	checked, err := pathpolicy.Resolve(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(checked)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("open durable manuscript repository %s: %w", path, ErrNotInitialized)
+		}
+		return "", fmt.Errorf("stat durable manuscript repository %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("durable manuscript repository %s is not a regular file", path)
+	}
+	return checked, nil
+}
+
+func openExisting(path string, readOnly, upgrade bool) (*Repository, error) {
+	path, err := existingPath(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := repo.migrate(); err != nil {
+	repo, err := openMode(path, readOnly, false)
+	if err != nil {
+		return nil, err
+	}
+	if upgrade {
+		err = repo.migrate()
+	} else {
+		err = repo.requireCurrentSchema()
+	}
+	if err != nil {
 		repo.Close()
 		return nil, err
 	}
@@ -174,7 +251,28 @@ func Open(path string) (*Repository, error) {
 }
 
 func open(path string) (*Repository, error) {
-	db, err := sql.Open("sqlite", path)
+	checked, err := pathpolicy.Resolve(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	return openMode(checked, false, true)
+}
+
+func openMode(path string, readOnly, create bool) (*Repository, error) {
+	mode := "rw"
+	if readOnly {
+		mode = "ro"
+	}
+	// Initialize is the only caller allowed to create a missing database.
+	if create {
+		mode = "rwc"
+	}
+	uriPath := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=" + mode}).String()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open durable manuscript repository %s: %w", path, err)
 	}
@@ -184,6 +282,39 @@ func open(path string) (*Repository, error) {
 		return nil, fmt.Errorf("enable foreign keys for durable manuscript repository %s: %w", path, err)
 	}
 	return &Repository{db: db}, nil
+}
+
+func (r *Repository) schemaVersion() (int, error) {
+	var exists int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'`).Scan(&exists); err != nil {
+		return 0, fmt.Errorf("read durable schema: %w", err)
+	}
+	if exists == 0 {
+		return 0, nil
+	}
+	var version sql.NullInt64
+	if err := r.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		return 0, fmt.Errorf("read durable schema version: %w", err)
+	}
+	return int(version.Int64), nil
+}
+
+func (r *Repository) requireCurrentSchema() error {
+	version, err := r.schemaVersion()
+	if err != nil {
+		return err
+	}
+	if version != CurrentSchemaVersion {
+		return &SchemaError{Version: version, Current: CurrentSchemaVersion}
+	}
+	var count int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version BETWEEN 1 AND ?`, CurrentSchemaVersion).Scan(&count); err != nil {
+		return fmt.Errorf("read durable migrations: %w", err)
+	}
+	if count != CurrentSchemaVersion {
+		return fmt.Errorf("incomplete durable migration history: %w", &SchemaError{Version: version, Current: CurrentSchemaVersion})
+	}
+	return nil
 }
 
 // Close closes the repository connection.

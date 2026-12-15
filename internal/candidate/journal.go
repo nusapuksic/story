@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nusapuksic/story/internal/pathpolicy"
 )
 
 const recordKeys = "version id logical_key kind chapter_id parent_id run_id task_id task_signature source_signature context_signature selection_signature contract_version instruction_version payload_hash submission_key submission_hash created_at contract payload submission citations provenance"
@@ -184,6 +186,9 @@ func readJSONValue(decoder *json.Decoder, depth int) (any, error) {
 // checkedPath refuses symbolic links anywhere in canonical journal paths.
 // Read-only calls never create their missing directory or file.
 func checkedPath(projectDir, relative string, create bool) (string, error) {
+	if _, err := pathpolicy.Resolve(projectDir, relative); err != nil {
+		return "", err
+	}
 	root, err := filepath.Abs(projectDir)
 	if err != nil {
 		return "", err

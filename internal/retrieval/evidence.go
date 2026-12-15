@@ -130,6 +130,9 @@ type evidenceCursor struct {
 // Limits apply to the UTF-8 JSON bytes of returned records, excluding envelope
 // metadata. No index rebuild, manuscript sync, inference, or write is performed.
 func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceResponse, error) {
+	if err := project.ValidatePaths(p.Dir); err != nil {
+		return EvidenceResponse{}, err
+	}
 	if opts.Basis == "" {
 		opts.Basis = "manuscript"
 	}
@@ -154,7 +157,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 	if opts.MaxBytes < 1 || opts.MaxBytes > MaxEvidenceBytes {
 		return EvidenceResponse{}, fmt.Errorf("evidence byte limit must be between 1 and %d", MaxEvidenceBytes)
 	}
-	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	repo, err := manuscriptrepo.OpenReadOnly(p.Path(project.StoryDBPath))
 	if err != nil {
 		return EvidenceResponse{}, err
 	}
@@ -344,7 +347,10 @@ func matches(query, text string) bool {
 // revision references. Relative paths preserve it across project relocation.
 // It is the same signature returned by Retrieve for task/evidence comparisons.
 func SourceSignature(p *project.Project) (string, error) {
-	repo, err := manuscriptrepo.Open(p.Path(project.StoryDBPath))
+	if err := project.ValidatePaths(p.Dir); err != nil {
+		return "", err
+	}
+	repo, err := manuscriptrepo.OpenReadOnly(p.Path(project.StoryDBPath))
 	if err != nil {
 		return "", err
 	}

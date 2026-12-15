@@ -98,6 +98,7 @@ func newRootCmd() *cobra.Command {
 		newIndexCmd(),
 		newInspectCmd(),
 		newStatusCmd(),
+		newProjectCmd(),
 		newDoctorCmd(),
 		newConfigCmd(),
 		newCompileCmd(),
@@ -118,16 +119,9 @@ func openProject() (*project.Project, error) {
 	return project.Open(flags.projectDir)
 }
 
-// openIndex opens the project's SQLite index, rebuilding it from canonical
-// files when it does not exist yet.
+// openIndex reads the existing projection. Repair is an explicit index rebuild.
 func openIndex(p *project.Project) (*store.Store, error) {
-	path := p.Path(project.IndexPath)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		if err := store.Rebuild(p); err != nil {
-			return nil, err
-		}
-	}
-	return store.Open(path)
+	return store.OpenReadOnly(p.Path(project.IndexPath))
 }
 
 func printJSON(v any) error {

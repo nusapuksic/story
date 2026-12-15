@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nusapuksic/story/internal/manuscript"
+	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 )
 
@@ -51,7 +52,10 @@ func commitCanonicalManuscript(
 }
 
 func (c *canonicalManuscriptCommit) stage() error {
-	if c.runID == "" || filepath.Base(c.runID) != c.runID {
+	if err := project.ValidatePaths(c.project.Dir); err != nil {
+		return err
+	}
+	if normalized, err := pathpolicy.NormalizeRelative(c.runID); err != nil || strings.Contains(normalized, "/") {
 		return fmt.Errorf("stage manuscript commit: invalid run id %q", c.runID)
 	}
 

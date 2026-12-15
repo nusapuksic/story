@@ -395,7 +395,7 @@ func addIdentitySourceContext(p *project.Project, raw json.RawMessage, detail *t
 	if err := json.Unmarshal(raw, &groups); err != nil {
 		return err
 	}
-	st, err := store.Open(p.Path(project.IndexPath))
+	st, err := store.OpenReadOnly(p.Path(project.IndexPath))
 	if err != nil {
 		return err
 	}
