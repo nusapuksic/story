@@ -25,10 +25,14 @@ const MaxEvidenceBytes = 16 * 1024 * 1024
 
 var ErrStaleCursor = errors.New("stale_cursor: evidence state changed; restart retrieval without a cursor")
 var ErrInvalidCursor = errors.New("invalid_cursor: cursor does not match this evidence request")
+var ErrChapterNotFound = errors.New("unknown chapter")
 
 type EvidenceOptions struct {
 	ChapterID, Basis, Cursor string
 	MaxRecords, MaxBytes     int
+	// ManuscriptOnly excludes generated records and unrelated journal state from
+	// both the results and the cursor identity.
+	ManuscriptOnly bool
 	// CandidateFreshness belongs to the application layer. Retrieval never
 	// infers freshness merely from publication or author review status.
 	CandidateFreshness func(candidate.Record) (string, error)
@@ -114,6 +118,7 @@ type EvidenceResponse struct {
 	Warnings               []string             `json:"warnings"`
 	MissingAnalysis        []MissingAnalysis    `json:"missing_analysis"`
 	Coverage               string               `json:"coverage"`
+	TotalRecords           int                  `json:"-"`
 }
 
 type evidenceCursor struct {
@@ -138,6 +143,9 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 	}
 	if opts.Basis != "manuscript" && opts.Basis != "author-context" && opts.Basis != "both" {
 		return EvidenceResponse{}, errors.New("basis must be manuscript, author-context, or both")
+	}
+	if opts.ManuscriptOnly && opts.Basis != "manuscript" {
+		return EvidenceResponse{}, errors.New("manuscript-only evidence requires manuscript basis")
 	}
 	if strings.TrimSpace(query) == "" {
 		return EvidenceResponse{}, errors.New("evidence query must not be empty; use '*' for all records")
@@ -170,11 +178,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 	if err != nil {
 		return EvidenceResponse{}, err
 	}
-	contextSignature, err := authorcontext.Signature(p.Dir)
-	if err != nil {
-		return EvidenceResponse{}, err
-	}
-	selection, err := treeSignature(p, []string{project.ModelDir, project.ReviewsDir})
+	contextSignature, selection, err := journalSignatures(p, opts.ManuscriptOnly)
 	if err != nil {
 		return EvidenceResponse{}, err
 	}
@@ -188,7 +192,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 		}
 	}
 	if opts.ChapterID != "" && len(result.SearchedChapterScope) == 0 {
-		return EvidenceResponse{}, fmt.Errorf("unknown chapter %q", opts.ChapterID)
+		return EvidenceResponse{}, fmt.Errorf("%w %q", ErrChapterNotFound, opts.ChapterID)
 	}
 	if opts.Basis != "manuscript" {
 		result.AuthorContextScope = "project"
@@ -212,6 +216,9 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 		result.Warnings = append(result.Warnings, "Evidence is the last synchronized snapshot; run story sync to reconcile Markdown.")
 	}
 	request := evidenceHash(p.Config.ProjectID, query, opts.Basis, opts.ChapterID, fmt.Sprint(opts.CandidateFreshness != nil))
+	if opts.ManuscriptOnly {
+		request = evidenceHash(request, "manuscript_only")
+	}
 	cursor := evidenceCursor{Version: 1, Request: request, Source: source, Context: contextSignature, Selection: selection}
 	if opts.Cursor != "" {
 		if len(opts.Cursor) > 8192 {
@@ -252,7 +259,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 			}
 		}
 	}
-	if opts.Basis != "author-context" {
+	if opts.Basis != "author-context" && !opts.ManuscriptOnly {
 		analyses, availability, err := analysisEvidence(p, opts)
 		if err != nil {
 			return EvidenceResponse{}, err
@@ -264,6 +271,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 		}
 		result.MissingAnalysis = missingInventory(result.SearchedChapterScope, opts.ChapterID == "", availability)
 	}
+	result.TotalRecords = len(records)
 	if cursor.Offset > len(records) {
 		return EvidenceResponse{}, ErrInvalidCursor
 	}
@@ -316,11 +324,7 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 	if err != nil {
 		return EvidenceResponse{}, err
 	}
-	finalContext, err := authorcontext.Signature(p.Dir)
-	if err != nil {
-		return EvidenceResponse{}, err
-	}
-	finalSelection, err := treeSignature(p, []string{project.ModelDir, project.ReviewsDir})
+	finalContext, finalSelection, err := journalSignatures(p, opts.ManuscriptOnly)
 	if err != nil {
 		return EvidenceResponse{}, err
 	}
@@ -328,6 +332,18 @@ func Retrieve(p *project.Project, query string, opts EvidenceOptions) (EvidenceR
 		return EvidenceResponse{}, ErrStaleCursor
 	}
 	return result, nil
+}
+
+func journalSignatures(p *project.Project, manuscriptOnly bool) (string, string, error) {
+	if manuscriptOnly {
+		return "", "", nil
+	}
+	context, err := authorcontext.Signature(p.Dir)
+	if err != nil {
+		return "", "", err
+	}
+	selection, err := treeSignature(p, []string{project.ModelDir, project.ReviewsDir})
+	return context, selection, err
 }
 
 func matches(query, text string) bool {

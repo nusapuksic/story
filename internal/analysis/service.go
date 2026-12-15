@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"github.com/nusapuksic/story/internal/ids"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/project"
+	"github.com/nusapuksic/story/internal/recovery"
 	"github.com/nusapuksic/story/internal/reviewlog"
 )
 
@@ -28,6 +30,7 @@ var (
 	ErrMissingPrerequisite = errors.New("missing_task_prerequisite")
 	ErrEvidenceBudget      = errors.New("task_evidence_budget_exceeded")
 	ErrSelectionRequired   = errors.New("selection_required")
+	ErrInvalidSubmission   = errors.New("invalid_submission")
 )
 
 // Service is the single provider-free lifecycle used by CLI and future MCP
@@ -69,6 +72,9 @@ func (s *Service) repository() (*manuscriptrepo.Repository, error) {
 	if err := project.ValidatePaths(s.Project.Dir); err != nil {
 		return nil, err
 	}
+	if err := recovery.Check(s.Project.Dir); err != nil {
+		return nil, err
+	}
 	return manuscriptrepo.Open(s.Project.Path(project.StoryDBPath))
 }
 
@@ -106,6 +112,10 @@ func (s *Service) Start(request Request) (StartResult, error) {
 	if err != nil {
 		return StartResult{}, err
 	}
+	return s.startPlan(repo, request, plan)
+}
+
+func (s *Service) startPlan(repo *manuscriptrepo.Repository, request Request, plan Plan) (StartResult, error) {
 	if plan.RequiredScopeExpansion != nil {
 		return StartResult{Plan: plan}, fmt.Errorf("%w: %s", ErrScopeExpansion, plan.RequiredScopeExpansion.Reason)
 	}
@@ -146,7 +156,12 @@ func (s *Service) Start(request Request) (StartResult, error) {
 }
 
 func (s *Service) Next(runID string) (*TaskView, error) {
-	unlock, err := reviewlog.LockProject(s.Project.Dir)
+	return s.NextContext(context.Background(), runID)
+}
+
+// NextContext allows cancellation before issuing or replaying a task.
+func (s *Service) NextContext(ctx context.Context, runID string) (*TaskView, error) {
+	unlock, err := reviewlog.LockProjectContext(ctx, s.Project.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +171,9 @@ func (s *Service) Next(runID string) (*TaskView, error) {
 		return nil, err
 	}
 	defer repo.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return s.next(repo, runID)
 }
 
@@ -238,16 +256,22 @@ func (s *Service) next(repo *manuscriptrepo.Repository, runID string) (*TaskView
 // Submit preserves exact retries before freshness checks. A key reused with
 // different bytes is a conflict even after source/context inputs change.
 func (s *Service) Submit(taskID, key string, data []byte) error {
+	return s.SubmitContext(context.Background(), taskID, key, data)
+}
+
+// SubmitContext observes cancellation before replay or publication. Once a
+// candidate is published, the normal durable completion boundary applies.
+func (s *Service) SubmitContext(ctx context.Context, taskID, key string, data []byte) error {
 	if len(data) > MaxSubmissionBytes {
-		return fmt.Errorf("submission exceeds %d bytes", MaxSubmissionBytes)
+		return fmt.Errorf("%w: submission exceeds %d bytes", ErrInvalidSubmission, MaxSubmissionBytes)
 	}
 	if strings.TrimSpace(key) == "" {
 		key = hashParts(taskID, string(data))
 	}
 	if len(key) > 256 {
-		return errors.New("submission idempotency key exceeds 256 bytes")
+		return fmt.Errorf("%w: submission idempotency key exceeds 256 bytes", ErrInvalidSubmission)
 	}
-	unlock, err := reviewlog.LockProject(s.Project.Dir)
+	unlock, err := reviewlog.LockProjectContext(ctx, s.Project.Dir)
 	if err != nil {
 		return err
 	}
@@ -293,6 +317,9 @@ func (s *Service) Submit(taskID, key string, data []byte) error {
 		if record.Submission != string(data) {
 			return manuscriptrepo.ErrSignatureConflict
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return s.replayRecord(repo, record)
 	}
 	task, err := repo.TaskByID(taskID)
@@ -308,6 +335,9 @@ func (s *Service) Submit(taskID, key string, data []byte) error {
 	}
 	if status.Run.PlanVersion == manuscriptrepo.LegacyPlanVersion {
 		if err := s.validateLegacyContext(status.Run); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return repo.Submit(taskID, key, string(data))
@@ -327,7 +357,7 @@ func (s *Service) Submit(taskID, key string, data []byte) error {
 		return err
 	}
 	if err := ValidateResult(c, data); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalidSubmission, err)
 	}
 	// Manual Markdown edits do not participate in the mutation lock. Recheck
 	// after validating the untrusted payload before committing task state.
@@ -336,6 +366,9 @@ func (s *Service) Submit(taskID, key string, data []byte) error {
 		return err
 	}
 	if _, err := latest.validateTask(c, false); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	record, _, err := s.publish(repo, task, c, key, data)

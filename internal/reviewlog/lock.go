@@ -1,6 +1,8 @@
 package reviewlog
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,9 +13,19 @@ import (
 
 const ProjectLockPath = ".story/locks/mutation.lock"
 
+var ErrProjectBusy = errors.New("project mutation lock busy")
+
 // LockProject serializes project mutations across processes. The persistent
 // lock file is held by the OS and automatically released if the process dies.
 func LockProject(projectDir string) (func() error, error) {
+	return LockProjectContext(context.Background(), projectDir)
+}
+
+// LockProjectContext allows the caller to cancel while waiting for admission.
+func LockProjectContext(ctx context.Context, projectDir string) (func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	path, err := pathpolicy.Resolve(projectDir, ProjectLockPath)
 	if err != nil {
 		return nil, err
@@ -25,8 +37,15 @@ func LockProject(projectDir string) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			f.Close()
+			return nil, err
+		}
 		if err := tryLockFile(f); err == nil {
 			return func() error {
 				unlockErr := unlockFile(f)
@@ -37,10 +56,14 @@ func LockProject(projectDir string) (func() error, error) {
 				return closeErr
 			}, nil
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ctx.Done():
 			f.Close()
-			return nil, fmt.Errorf("project mutation lock busy: %s", path)
+			return nil, ctx.Err()
+		case <-deadline.C:
+			f.Close()
+			return nil, fmt.Errorf("%w: %s", ErrProjectBusy, path)
+		case <-retry.C:
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }

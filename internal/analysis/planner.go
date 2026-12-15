@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+var errPlanScopeUnavailable = errors.New("analysis chapter scope is unavailable")
+
 // Request describes author-selected work. ExpandScope is explicit permission
 // to include the complete book when a chapter-local request needs it.
 type Request struct {
@@ -46,7 +48,7 @@ type Closure struct {
 // acquires work from another chapter. No filesystem or database is consulted.
 func BuildClosure(request Request, chapterIDs []string) (Closure, error) {
 	if len(chapterIDs) == 0 {
-		return Closure{}, errors.New("no manuscript chapters found; import or synchronize a manuscript before planning analysis")
+		return Closure{}, fmt.Errorf("%w: no manuscript chapters found; import or synchronize a manuscript before planning analysis", errPlanScopeUnavailable)
 	}
 	knownChapters := make(map[string]bool, len(chapterIDs))
 	for _, id := range chapterIDs {
@@ -59,7 +61,7 @@ func BuildClosure(request Request, chapterIDs []string) (Closure, error) {
 		knownChapters[id] = true
 	}
 	if request.ChapterID != "" && !knownChapters[request.ChapterID] {
-		return Closure{}, fmt.Errorf("unknown chapter %q; select a chapter in the current manuscript", request.ChapterID)
+		return Closure{}, fmt.Errorf("%w: unknown chapter %q; select a chapter in the current manuscript", errPlanScopeUnavailable, request.ChapterID)
 	}
 	selected := make(map[string]bool, len(request.Goals))
 	for _, kind := range request.Goals {

@@ -1,6 +1,7 @@
 package manuscriptrepo
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,23 @@ import (
 
 // TaskByID reads a task and its immutable run inputs without issuing work.
 func (r *Repository) TaskByID(taskID string) (Task, error) {
+	return r.taskByID(context.Background(), taskID, false)
+}
+
+// IssuedTaskByID reads only a task that was actually issued. Completed and
+// cancelled work retains its issuance record.
+func (r *Repository) IssuedTaskByID(ctx context.Context, taskID string) (Task, error) {
+	return r.taskByID(ctx, taskID, true)
+}
+
+func (r *Repository) taskByID(ctx context.Context, taskID string, issuedOnly bool) (Task, error) {
+	query := `SELECT t.id, t.run_id, t.ordinal, t.task_signature, t.instruction,
+		r.source_signature, t.contract_json, t.status FROM analysis_tasks t JOIN analysis_runs r ON r.id = t.run_id WHERE t.id = ?`
+	if issuedOnly {
+		query += ` AND t.issued_at IS NOT NULL`
+	}
 	var task Task
-	err := r.db.QueryRow(`SELECT t.id, t.run_id, t.ordinal, t.task_signature, t.instruction,
-		r.source_signature, t.contract_json, t.status FROM analysis_tasks t JOIN analysis_runs r ON r.id = t.run_id WHERE t.id = ?`, taskID).Scan(
+	err := r.db.QueryRowContext(ctx, query, taskID).Scan(
 		&task.ID, &task.RunID, &task.Ordinal, &task.Signature, &task.Instruction, &task.SourceSignature, &task.ContractJSON, &task.Status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, fmt.Errorf("analysis task %q: %w", taskID, ErrNotFound)

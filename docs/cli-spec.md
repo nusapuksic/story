@@ -29,9 +29,15 @@ history, explicit sync, v0.1 migration, recovery, backup, portable
 export/verification/restore, bounded manuscript evidence, and sequential
 host-agent task issuance, authorized author-context journals, revision-aware
 evidence paging, scoped dependency planning, versioned task contracts, immutable
-candidate publication, and explicit selection with exact review binding. MCP
-transport remains follow-up work and is not available merely because an
-integration skill mentions it.
+candidate publication, and explicit selection with exact review binding.
+
+`story --project <absolute-path> mcp serve` exposes the local stdio preview
+for `scene-analysis` on one chapter of an existing project. It offers project
+inspection, bounded manuscript evidence, a preview token that binds task
+creation to its inputs, and issued task reads, submission, and resumption by
+run ID. Initialize and import with the CLI first. The
+[Hermes walkthrough](../integrations/agent/hermes.md) covers setup and a
+completed task with revision citations.
 
 ### Authority and layout
 
