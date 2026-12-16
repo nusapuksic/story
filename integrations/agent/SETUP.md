@@ -4,12 +4,12 @@ Use this guide to install Story, connect its MCP server, and add the analysis sk
 
 ## Install Story and connect MCP
 
-A tag push such as `v0.2.0-rc.1` starts the release workflow. After it completes, the Windows release includes `story.exe`, this guide, the installer, and the portable plugin. A local archive in the ignored `dist/` folder is not downloadable; the release must be published first.
+The [`v0.2.0-rc` release is published](https://github.com/nusapuksic/story/releases/tag/v0.2.0-rc). Its Windows archive includes `story.exe`, this guide, the installer, and the portable plugin. The installer fetches that hosted archive and verifies it against `SHA256SUMS.txt`; archives in the ignored local `dist/` folder are not hosted.
 
 From PowerShell, set the release tag you want to install, download that tag's installer, review it, and run it:
 
 ```powershell
-$version = 'v0.2.0-rc.1'
+$version = 'v0.2.0-rc'
 $script = Join-Path $env:TEMP 'install-story-hermes.ps1'
 Invoke-WebRequest "https://raw.githubusercontent.com/nusapuksic/story/$version/integrations/agent/install-hermes.ps1" -OutFile $script
 Get-Content $script
@@ -29,7 +29,7 @@ The resulting MCP entry points to the installed `story.exe` and selected project
 ```yaml
 mcp_servers:
   story:
-    command: C:\Users\you\AppData\Local\Story\v0.2.0-rc.1\story.exe
+    command: C:\Users\you\AppData\Local\Story\v0.2.0-rc\story.exe
     args:
       - --project
       - C:\path\to\your\story-project
@@ -42,7 +42,7 @@ mcp_servers:
 The installer extracts the release archive under `%LOCALAPPDATA%\Story\<version>`, including the Hermes package. Copy it into Hermes's plugin directory, then enable it:
 
 ```powershell
-$version = 'v0.2.0-rc.1'
+$version = 'v0.2.0-rc'
 $hermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:USERPROFILE '.hermes' }
 $pluginsDir = Join-Path $hermesHome 'plugins'
 New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null

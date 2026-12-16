@@ -1,5 +1,5 @@
 param(
-    [string]$Version = 'v0.2.0-rc.1',
+    [string]$Version = 'v0.2.0-rc',
     [string]$ProjectPath,
     [switch]$ConfigureHermes
 )
