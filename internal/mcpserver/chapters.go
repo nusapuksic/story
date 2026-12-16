@@ -13,15 +13,9 @@ import (
 	"github.com/nusapuksic/story/internal/workspace"
 )
 
-const sceneGoal = "scene-analysis"
-
 type chapterTools struct{ workspace *workspace.Service }
 
 type noArgs struct{}
-
-type chapterArgs struct {
-	ChapterID string `json:"chapter_id" jsonschema:"Exact chapter ID from Story project inspection"`
-}
 
 type contextArgs struct {
 	ChapterID string `json:"chapter_id" jsonschema:"Exact chapter ID from Story project inspection"`
@@ -30,8 +24,22 @@ type contextArgs struct {
 }
 
 type startArgs struct {
-	ChapterID    string `json:"chapter_id" jsonschema:"Exact chapter ID approved by the author"`
-	PreviewToken string `json:"preview_token" jsonschema:"Token from the approved chapter's current compile preview"`
+	Goals         []string `json:"goals,omitempty" jsonschema:"One or more supported analysis goals. Use all six goals for the complete analysis set."`
+	AllGoals      bool     `json:"all_goals,omitempty" jsonschema:"Set true to select every supported analysis goal; cannot be combined with goals."`
+	ChapterID     string   `json:"chapter_id,omitempty" jsonschema:"Exact chapter ID for chapter scope. Omit for the whole manuscript."`
+	ExpandScope   bool     `json:"expand_scope,omitempty" jsonschema:"Explicitly authorize any prerequisite expansion reported by the plan."`
+	Force         bool     `json:"force,omitempty" jsonschema:"Create a fresh alternative analysis even where current results are reusable."`
+	AuthorContext bool     `json:"author_context,omitempty" jsonschema:"Include current author declarations as separate task context."`
+	PreviewToken  string   `json:"preview_token" jsonschema:"Exact token from the plan for this same request, after author approval."`
+}
+
+type planArgs struct {
+	Goals         []string `json:"goals,omitempty" jsonschema:"One or more supported analysis goals. Use all six goals for the complete analysis set."`
+	AllGoals      bool     `json:"all_goals,omitempty" jsonschema:"Set true to select every supported analysis goal; cannot be combined with goals."`
+	ChapterID     string   `json:"chapter_id,omitempty" jsonschema:"Exact chapter ID for chapter scope. Omit for the whole manuscript."`
+	ExpandScope   bool     `json:"expand_scope,omitempty" jsonschema:"Explicitly authorize any prerequisite expansion reported by the plan."`
+	Force         bool     `json:"force,omitempty" jsonschema:"Create a fresh alternative analysis even where current results are reusable."`
+	AuthorContext bool     `json:"author_context,omitempty" jsonschema:"Include current author declarations as separate task context."`
 }
 
 type chapterDescription struct {
@@ -152,34 +160,80 @@ func (t chapterTools) manuscriptContext(ctx context.Context, input contextArgs) 
 }
 
 type preview struct {
-	ChapterID        string `json:"chapter_id"`
-	Goal             string `json:"goal"`
-	PreviewToken     string `json:"preview_token,omitempty"`
-	SourceSignature  string `json:"source_signature"`
-	RequestSignature string `json:"request_signature"`
-	TaskCount        int    `json:"task_count"`
-	State            string `json:"state"`
-	CandidateID      string `json:"candidate_id,omitempty"`
+	Scope                  string          `json:"scope"`
+	ChapterID              string          `json:"chapter_id,omitempty"`
+	ChapterIDs             []string        `json:"chapter_ids"`
+	ChapterIDsComplete     bool            `json:"chapter_ids_complete"`
+	Goals                  []string        `json:"goals"`
+	Force                  bool            `json:"force"`
+	AuthorContext          bool            `json:"author_context"`
+	ScopeExpanded          bool            `json:"scope_expanded"`
+	RequestedChapterCount  int             `json:"requested_chapter_count"`
+	SearchedChapterCount   int             `json:"searched_chapter_count"`
+	TaskCount              int             `json:"task_count"`
+	TaskCounts             map[string]int  `json:"task_counts"`
+	RequiredScopeExpansion *scopeExpansion `json:"required_scope_expansion,omitempty"`
+	PreviewToken           string          `json:"preview_token,omitempty"`
+	SourceSignature        string          `json:"source_signature"`
+	RequestSignature       string          `json:"request_signature"`
+	State                  string          `json:"state,omitempty"`
+	CandidateID            string          `json:"candidate_id,omitempty"`
 }
 
-func (t chapterTools) plan(ctx context.Context, input chapterArgs) (preview, error) {
-	svc, err := t.chapterService(ctx, input.ChapterID)
+type scopeExpansion struct {
+	Reason                     string   `json:"reason"`
+	RequestedChapterCount      int      `json:"requested_chapter_count"`
+	RequiredChapterCount       int      `json:"required_chapter_count"`
+	RequiredChapterIDs         []string `json:"required_chapter_ids"`
+	RequiredChapterIDsComplete bool     `json:"required_chapter_ids_complete"`
+}
+
+const previewChapterLimit = 64
+
+func (t chapterTools) plan(ctx context.Context, input planArgs) (preview, error) {
+	request, err := requestFromArgs(input.Goals, input.AllGoals, input.ChapterID, input.ExpandScope, input.Force, input.AuthorContext)
 	if err != nil {
 		return preview{}, err
 	}
-	plan, token, err := svc.Preview(ctx, sceneRequest(input.ChapterID))
+	svc, err := t.analysisService(ctx, input.ChapterID)
+	if err != nil {
+		return preview{}, err
+	}
+	plan, token, err := svc.Preview(ctx, request)
 	if err != nil {
 		return preview{}, err
 	}
 	if len(plan.SelectionRequired) > 0 {
 		return preview{}, analysis.ErrSelectionRequired
 	}
-	result := preview{ChapterID: input.ChapterID, Goal: sceneGoal, PreviewToken: token, SourceSignature: plan.SourceSignature,
-		RequestSignature: plan.RequestSignature, TaskCount: len(plan.Tasks)}
-	if len(plan.Outputs) > 0 {
+	result := preview{Scope: "whole_manuscript", ChapterID: input.ChapterID, Goals: plan.Goals, Force: request.Force, AuthorContext: request.AuthorContext,
+		RequestedChapterCount: len(plan.RequestedChapterScope), SearchedChapterCount: len(plan.SearchedChapterScope),
+		ChapterIDs: planChapterSample(plan.SearchedChapterScope), ChapterIDsComplete: len(plan.SearchedChapterScope) <= previewChapterLimit,
+		TaskCount: len(plan.Tasks), TaskCounts: map[string]int{},
+		PreviewToken: token, SourceSignature: plan.SourceSignature, RequestSignature: plan.RequestSignature}
+	result.ScopeExpanded = len(plan.SearchedChapterScope) > len(plan.RequestedChapterScope)
+	if expansion := plan.RequiredScopeExpansion; expansion != nil {
+		result.RequiredScopeExpansion = &scopeExpansion{
+			Reason: expansion.Reason, RequestedChapterCount: len(expansion.RequestedChapterIDs),
+			RequiredChapterCount: len(expansion.RequiredChapterIDs), RequiredChapterIDs: planChapterSample(expansion.RequiredChapterIDs),
+			RequiredChapterIDsComplete: len(expansion.RequiredChapterIDs) <= previewChapterLimit,
+		}
+		result.PreviewToken = ""
+	}
+	if input.ChapterID != "" {
+		result.Scope = "chapter"
+	}
+	for _, task := range plan.Tasks {
+		result.TaskCounts[task.Kind]++
+	}
+	if len(plan.Outputs) == 1 {
 		result.State, result.CandidateID = plan.Outputs[0].State, plan.Outputs[0].CandidateID
 	}
 	return result, nil
+}
+
+func planChapterSample(chapters []string) []string {
+	return append([]string(nil), chapters[:min(len(chapters), previewChapterLimit)]...)
 }
 
 type startReceipt struct {
@@ -193,11 +247,15 @@ func (t chapterTools) start(ctx context.Context, input startArgs) (startReceipt,
 	if err := validateInputID(input.PreviewToken, "preview_token"); err != nil {
 		return startReceipt{}, err
 	}
-	svc, err := t.openSceneService(ctx, input.ChapterID)
+	request, err := requestFromArgs(input.Goals, input.AllGoals, input.ChapterID, input.ExpandScope, input.Force, input.AuthorContext)
 	if err != nil {
 		return startReceipt{}, err
 	}
-	started, err := svc.StartBound(ctx, sceneRequest(input.ChapterID), input.PreviewToken, checkEvidenceRecord)
+	svc, err := t.analysisService(ctx, input.ChapterID)
+	if err != nil {
+		return startReceipt{}, err
+	}
+	started, err := svc.StartBound(ctx, request, input.PreviewToken, checkEvidenceRecord)
 	if err != nil {
 		return startReceipt{}, err
 	}
@@ -227,15 +285,25 @@ func (t chapterTools) openRepository(ctx context.Context) (*project.Project, *ma
 	return p, repo, nil
 }
 
-func (t chapterTools) openSceneService(ctx context.Context, chapterID string) (*analysis.Service, error) {
-	if err := validateInputID(chapterID, "chapter_id"); err != nil {
+func (t chapterTools) analysisService(ctx context.Context, chapterID string) (*analysis.Service, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if chapterID != "" {
+		return t.chapterService(ctx, chapterID)
 	}
 	p, repo, err := t.openRepository(ctx)
 	if err != nil {
 		return nil, err
 	}
-	repo.Close()
+	defer repo.Close()
+	chapters, _, err := repo.EvidenceSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if len(chapters) == 0 {
+		return nil, retrieval.ErrChapterNotFound
+	}
 	return analysis.New(p), nil
 }
 
@@ -260,8 +328,38 @@ func (t chapterTools) chapterService(ctx context.Context, chapterID string) (*an
 	return nil, retrieval.ErrChapterNotFound
 }
 
-func sceneRequest(chapterID string) analysis.Request {
-	return analysis.Request{Goals: []string{sceneGoal}, ChapterID: chapterID}
+func requestFromArgs(goals []string, allGoals bool, chapterID string, expandScope, force, authorContext bool) (analysis.Request, error) {
+	if chapterID != "" {
+		if err := validateInputID(chapterID, "chapter_id"); err != nil {
+			return analysis.Request{}, err
+		}
+	}
+	if allGoals {
+		if len(goals) != 0 {
+			return analysis.Request{}, invalidRequest("all_goals cannot be combined with goals")
+		}
+		goals = analysis.Goals()
+	}
+	if len(goals) == 0 || len(goals) > len(analysis.Goals()) {
+		return analysis.Request{}, invalidRequest("select one or more supported goals, or set all_goals")
+	}
+	selected := map[string]bool{}
+	for _, goal := range goals {
+		if !contains(analysis.Goals(), goal) || selected[goal] {
+			return analysis.Request{}, invalidRequest("goals must contain unique supported analysis goals")
+		}
+		selected[goal] = true
+	}
+	return analysis.Request{Goals: append([]string(nil), goals...), ChapterID: chapterID, ExpandScope: expandScope, Force: force, AuthorContext: authorContext}, nil
+}
+
+func contains(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
 }
 
 func invalidRequest(message string) problem {

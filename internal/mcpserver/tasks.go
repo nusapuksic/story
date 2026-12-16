@@ -2,8 +2,11 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"strings"
 
 	"github.com/nusapuksic/story/internal/analysis"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
@@ -12,6 +15,11 @@ import (
 
 type runArgs struct {
 	RunID string `json:"run_id" jsonschema:"Exact run ID returned by compile start"`
+}
+
+type statusArgs struct {
+	RunID  string `json:"run_id" jsonschema:"Exact run ID returned by compile start"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Next cursor from the preceding status page"`
 }
 
 type taskReadArgs struct {
@@ -77,17 +85,33 @@ type taskCounts struct {
 }
 
 type runStatus struct {
-	RunID      string        `json:"run_id"`
-	Status     string        `json:"status"`
-	TaskCounts taskCounts    `json:"task_counts"`
-	Tasks      []taskSummary `json:"tasks"`
+	RunID                 string        `json:"run_id"`
+	Status                string        `json:"status"`
+	TaskCounts            taskCounts    `json:"task_counts"`
+	TotalTasks            int           `json:"total_tasks"`
+	Tasks                 []taskSummary `json:"tasks"`
+	TaskSummariesComplete bool          `json:"task_summaries_complete"`
+	NextCursor            string        `json:"next_cursor,omitempty"`
 }
 
-func (t chapterTools) status(ctx context.Context, input runArgs) (runStatus, error) {
+const statusTaskLimit = 32
+
+type statusCursor struct {
+	Version   int    `json:"v"`
+	ProjectID string `json:"project_id"`
+	RunID     string `json:"run_id"`
+	Signature string `json:"signature"`
+	Offset    int    `json:"offset"`
+}
+
+func (t chapterTools) status(ctx context.Context, input statusArgs) (runStatus, error) {
 	if err := validateInputID(input.RunID, "run_id"); err != nil {
 		return runStatus{}, err
 	}
-	_, repo, err := t.openRepository(ctx)
+	if len(input.Cursor) > 8192 {
+		return runStatus{}, retrieval.ErrInvalidCursor
+	}
+	p, repo, err := t.openRepository(ctx)
 	if err != nil {
 		return runStatus{}, err
 	}
@@ -103,10 +127,46 @@ func (t chapterTools) status(ctx context.Context, input runArgs) (runStatus, err
 	counts := status.TaskCounts
 	result := runStatus{RunID: status.Run.ID, Status: status.Run.Status, Tasks: []taskSummary{},
 		TaskCounts: taskCounts{Ready: counts.Ready, Issued: counts.Issued, Completed: counts.Completed, Cancelled: counts.Cancelled}}
-	for _, task := range tasks {
+	result.TotalTasks = len(tasks)
+	cursor := statusCursor{Version: 1, ProjectID: p.Config.ProjectID, RunID: input.RunID, Signature: taskSummarySignature(tasks)}
+	if input.Cursor != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(input.Cursor)
+		var previous statusCursor
+		if err != nil || json.Unmarshal(raw, &previous) != nil || previous.Version != cursor.Version || previous.ProjectID != cursor.ProjectID || previous.RunID != cursor.RunID || previous.Offset < 0 {
+			return runStatus{}, retrieval.ErrInvalidCursor
+		}
+		if previous.Signature != cursor.Signature {
+			return runStatus{}, retrieval.ErrStaleCursor
+		}
+		cursor.Offset = previous.Offset
+	}
+	if cursor.Offset > len(tasks) {
+		return runStatus{}, retrieval.ErrInvalidCursor
+	}
+	end := min(cursor.Offset+statusTaskLimit, len(tasks))
+	for _, task := range tasks[cursor.Offset:end] {
 		result.Tasks = append(result.Tasks, summarizeDurableTask(task))
 	}
+	result.TaskSummariesComplete = end == len(tasks)
+	if !result.TaskSummariesComplete {
+		cursor.Offset = end
+		raw, err := json.Marshal(cursor)
+		if err != nil {
+			return runStatus{}, err
+		}
+		result.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
+	}
 	return result, nil
+}
+
+func taskSummarySignature(tasks []manuscriptrepo.Task) string {
+	summaries := make([]taskSummary, 0, len(tasks))
+	for _, task := range tasks {
+		summaries = append(summaries, summarizeDurableTask(task))
+	}
+	data, _ := json.Marshal(summaries)
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func supportedRun(repo *manuscriptrepo.Repository, runID string) (manuscriptrepo.Status, error) {
@@ -118,14 +178,19 @@ func supportedRun(repo *manuscriptrepo.Repository, runID string) (manuscriptrepo
 		Request          analysis.Request `json:"request"`
 		ContextSignature string           `json:"context_signature"`
 	}
-	if status.Run.PlanVersion != analysis.PlanVersion || status.Run.Goal != sceneGoal ||
-		json.Unmarshal([]byte(status.Run.ScopeJSON), &scope) != nil || len(scope.Request.Goals) != 1 ||
-		scope.Request.Goals[0] != sceneGoal || scope.Request.ChapterID == "" || scope.Request.ExpandScope || scope.Request.AuthorContext || scope.ContextSignature != "" {
-		return manuscriptrepo.Status{}, invalidRequest("This tool supports scene analysis for one chapter using manuscript evidence. Use the local Story CLI for this run.")
+	if status.Run.PlanVersion != analysis.PlanVersion || json.Unmarshal([]byte(status.Run.ScopeJSON), &scope) != nil || len(scope.Request.Goals) == 0 {
+		return manuscriptrepo.Status{}, invalidRequest("This tool supports only current Story analysis runs with a registered goal and scope.")
 	}
-	counts := status.TaskCounts
-	if counts.Ready+counts.Issued+counts.Completed+counts.Cancelled > 1 {
-		return manuscriptrepo.Status{}, invalidRequest("This run has multiple tasks. Use the local Story CLI for this run.")
+	chapterIDs := []string{"story-scope-one", "story-scope-two"}
+	if scope.Request.ChapterID != "" {
+		chapterIDs[0] = scope.Request.ChapterID
+		if chapterIDs[1] == scope.Request.ChapterID {
+			chapterIDs[1] = "story-scope-other"
+		}
+	}
+	closure, err := analysis.BuildClosure(scope.Request, chapterIDs)
+	if err != nil || closure.RequiredScopeExpansion != nil || status.Run.Goal != strings.Join(closure.Goals, ",") {
+		return manuscriptrepo.Status{}, invalidRequest("The stored analysis scope is invalid or requires replanning. Use a current Story plan.")
 	}
 	return status, nil
 }
@@ -143,10 +208,57 @@ func (t chapterTools) sceneTask(ctx context.Context, taskID string) (*analysis.S
 	if err != nil {
 		return nil, manuscriptrepo.Task{}, err
 	}
-	if _, err := supportedRun(repo, task.RunID); err != nil {
+	run, err := supportedRun(repo, task.RunID)
+	if err != nil {
+		return nil, manuscriptrepo.Task{}, err
+	}
+	if err := supportedTask(run, task); err != nil {
 		return nil, manuscriptrepo.Task{}, err
 	}
 	return analysis.New(p), task, nil
+}
+
+func supportedTask(run manuscriptrepo.Status, task manuscriptrepo.Task) error {
+	if task.RunID != run.Run.ID {
+		return invalidRequest("The task does not belong to this analysis run.")
+	}
+	contract, err := analysis.DecodeContract(task.ContractJSON)
+	if err != nil {
+		return invalidRequest("A stored task has an invalid registered contract.")
+	}
+	var scope struct {
+		Request analysis.Request `json:"request"`
+	}
+	if json.Unmarshal([]byte(run.Run.ScopeJSON), &scope) != nil {
+		return invalidRequest("The stored analysis scope is invalid.")
+	}
+	chapterIDs := []string{"story-scope-one", "story-scope-two"}
+	if scope.Request.ChapterID != "" {
+		chapterIDs[0] = scope.Request.ChapterID
+		if chapterIDs[1] == scope.Request.ChapterID {
+			chapterIDs[1] = "story-scope-other"
+		}
+	}
+	closure, err := analysis.BuildClosure(scope.Request, chapterIDs)
+	if err != nil || closure.RequiredScopeExpansion != nil {
+		return invalidRequest("The stored analysis scope is invalid or requires replanning.")
+	}
+	allowedKinds := map[string]bool{}
+	for _, work := range closure.Tasks {
+		allowedKinds[work.Kind] = true
+	}
+	logicalKeyOK := contract.ChapterID != "" && contract.LogicalKey == contract.Kind+":"+contract.ChapterID
+	if contract.Kind == "book-summary" && contract.ChapterID == "" && contract.LogicalKey == "book-summary:book" {
+		logicalKeyOK = true
+	}
+	if !allowedKinds[contract.Kind] || !logicalKeyOK {
+		return invalidRequest("The task does not match the registered analysis goals.")
+	}
+	scopeExpansionAuthorized := scope.Request.ExpandScope && scope.Request.ChapterID != "" && len(closure.SearchedChapterScope) > 1
+	if scope.Request.ChapterID != "" && contract.ChapterID != scope.Request.ChapterID && !scopeExpansionAuthorized {
+		return invalidRequest("The task exceeds the authorized chapter scope.")
+	}
+	return nil
 }
 
 type issuedContract struct {

@@ -1,4 +1,4 @@
-// Package mcpserver exposes Story's chapter-scoped scene analysis over stdio.
+// Package mcpserver exposes Story's provider-free analysis workflow over stdio.
 package mcpserver
 
 import (
@@ -51,12 +51,12 @@ func newServer(ws *workspace.Service) *mcp.Server {
 	tools := chapterTools{workspace: ws}
 	addTool(server, "story_project_inspect", "Inspect the bound Story project and discover chapter IDs from its synchronized manuscript.", true, tools.inspect)
 	addTool(server, "story_context", "Read synchronized manuscript evidence for one chapter. Follow next_cursor to read all matching paragraphs and cite exact revision triples.", true, tools.manuscriptContext)
-	addTool(server, "story_compile_plan", "Preview scene analysis for one chapter and obtain a preview token. Share the planned scope with the author before starting.", true, tools.plan)
-	addTool(server, "story_compile_start", "Start or recover an author-authorized scene analysis run for one chapter, using its current preview token.", false, tools.start)
-	addTool(server, "story_tasks_next", "Resume a known scene analysis run and return its outstanding task, issuing it if ready.", false, tools.next)
-	addTool(server, "story_tasks_read", "Read an issued scene analysis task. Read its first-page contract and all pages of exact historical evidence before submitting.", true, tools.read)
+	addTool(server, "story_compile_plan", "Preview one or more supported analysis goals. Omit chapter_id for whole-manuscript scope. Review goal, scope and prerequisite expansion with the author before starting.", true, tools.plan)
+	addTool(server, "story_compile_start", "Start or recover an author-approved analysis run using the exact goals, scope options and preview_token returned by story_compile_plan.", false, tools.start)
+	addTool(server, "story_tasks_next", "Resume a known multi-task analysis run and return its outstanding task, issuing the next ready task if needed.", false, tools.next)
+	addTool(server, "story_tasks_read", "Read an issued analysis task. Read its first-page contract and all pages of exact historical evidence before submitting.", true, tools.read)
 	addTool(server, "story_tasks_submit", "Submit a result for the issued task. Retries must reuse the exact original submission_json string and idempotency key.", false, tools.submit)
-	addTool(server, "story_tasks_status", "Read a known scene analysis run's status and task counts without issuing work.", true, tools.status)
+	addTool(server, "story_tasks_status", "Read a known analysis run's status and bounded task summaries without issuing work.", true, tools.status)
 	candidates := candidateTools{workspace: ws}
 	addTool(server, "story_analysis_list", "List bounded candidate summaries with freshness and selection status. Follow next_cursor when present.", true, candidates.list)
 	addTool(server, "story_analysis_show", "Read one bounded candidate including its exact source evidence and independent review status.", true, candidates.show)
@@ -179,7 +179,7 @@ func classifyError(err error, readOnly bool) problem {
 	case errors.Is(err, retrieval.ErrInvalidCursor):
 		return problem{Code: "invalid_cursor", Message: "This cursor does not match the requested page. Restart without a cursor."}
 	case errors.Is(err, retrieval.ErrStaleCursor):
-		return problem{Code: "stale_cursor", Message: "The evidence changed. Restart without a cursor."}
+		return problem{Code: "stale_cursor", Message: "The underlying view changed. Restart without a cursor."}
 	case errors.Is(err, candidate.ErrNotFound), errors.Is(err, authorcontext.ErrNotFound):
 		return problem{Code: "not_found", Message: "Story could not find the requested record in this project."}
 	case errors.Is(err, review.ErrConflict):
@@ -192,8 +192,10 @@ func classifyError(err error, readOnly bool) problem {
 		return problem{Code: "stale_plan", Message: "The approved preview changed. Read a fresh preview and confirm its scope."}
 	case errors.Is(err, analysis.ErrOperationIncomplete):
 		return problem{Code: "operation_incomplete", Message: "Story found unfinished publication. Inspect the known run and resume it before planning again."}
+	case errors.Is(err, analysis.ErrScopeExpansion):
+		return problem{Code: "required_scope_expansion", Message: "The plan requires broader chapter scope. Obtain author approval, then request a new plan with expand_scope enabled."}
 	case errors.Is(err, analysis.ErrEvidenceBudget):
-		return problem{Code: "evidence_limit", Message: "The chapter exceeds the configured evidence budget."}
+		return problem{Code: "evidence_limit", Message: "A planned task exceeds the configured evidence budget."}
 	case errors.Is(err, analysis.ErrSelectionRequired):
 		return problem{Code: "selection_required", Message: "Resolve the existing candidate selection with the local Story CLI before continuing."}
 	case errors.Is(err, analysis.ErrStaleInputs), errors.Is(err, analysis.ErrStaleContext), errors.Is(err, analysis.ErrNotSynchronized):

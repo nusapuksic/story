@@ -17,15 +17,15 @@ Use only returned typed revision references in citations. When evidence supports
 interpretations, give the supported alternatives and uncertainty rather than producing a single
 unsupported conclusion.
 
-## Read-only analysis and review tools
+## Full-manuscript analysis
 
-The Hermes MCP package can list, show, and compare analysis candidates; list author context and
-history; and list or show review records. These tools inspect existing state. They do not create
-tasks, submit candidates, update author context, select candidates, or record review decisions.
+The supported goals are `scene-analysis`, `chapter-summary`, `book-summary`, `character-map`, `role-analysis`, and `semantic-review`. Call `story_compile_plan` with `goals` or `all_goals: true`. Omit `chapter_id` for whole-manuscript scope. A `book-summary` depends on chapter summaries across the manuscript. If a chapter request reports `required_scope_expansion`, explain the broader chapter set and obtain approval before replanning with `expand_scope: true`.
 
-When a user asks for one of those state changes, describe the available CLI route only if Story
-provides the command, and proceed only after the user explicitly authorizes that change. Never
-imply that selecting or reviewing a candidate has occurred through these read-only tools.
+After the author approves the exact plan, call `story_compile_start` with the same `goals`, `all_goals`, `chapter_id`, `expand_scope`, `force`, and `author_context` arguments plus its exact `preview_token`. Save `run_id`. Story issues one task at a time. Read the issued contract, then follow every `story_tasks_read` cursor until evidence is complete. Analyze only that bounded evidence and use exact paragraph, paragraph revision, and source revision references.
+
+Submit one JSON result matching the task’s `response_schema`. On a validation error, correct the result using the contract. Reuse an idempotency key only for a retry with identical submission bytes. Continue with `story_tasks_next` until `story_tasks_status` reports completion or a blocked state. Status returns counts and up to 32 task summaries per page; follow `next_cursor` to inspect the rest, restarting without a cursor if the run changes. Resume by the saved run ID and recheck status.
+
+Analysis submissions create candidates. They do not update author context, select candidates, or record review decisions; those remain separate author-controlled actions. Hermes marks this MCP server untrusted and asks for user approval for each tool call.
 
 ## Suggested response shape
 

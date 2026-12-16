@@ -1,6 +1,6 @@
 # Story scene analysis in Hermes
 
-This local exercise uses Hermes Agent as the model host for one Story project. It uses the two-paragraph [Harbor Gate fixture](fixtures/harbor-gate.md) and the existing [Story analysis skill](skills/story-analysis/SKILL.md).
+This local exercise records the original one-chapter Hermes acceptance run. It uses the two-paragraph [Harbor Gate fixture](fixtures/harbor-gate.md) and the [Story analysis skill](skills/story-analysis/SKILL.md). The MCP task tools now also support all six analysis goals and whole-manuscript scope.
 
 ## Set up a disposable project
 
@@ -38,8 +38,8 @@ Set `HERMES_HOME` to `$hermesHome` for the acceptance session. Preserve and rest
 
 ## Plan, restart, and submit
 
-1. Ask Hermes to inspect the project, find the revision evidence for `blue key` in chapter `ch-0001`, and preview `scene-analysis` for that chapter. The preview tool takes only `chapter_id`. Ask Hermes to report the `preview_token` and scope. Stop this turn after preview. Check that the plan covers only `ch-0001` and needs no scope expansion.
-2. In a new turn, explicitly authorize starting `scene-analysis` on `ch-0001` with that `preview_token`. Ask Hermes to request the next task and to report the `run_id`, `task_id`, and task `signature`. End this invocation with the task still outstanding.
+1. Ask Hermes to inspect the project, find the revision evidence for `blue key` in chapter `ch-0001`, and preview `scene-analysis` for that chapter using `goals` and `chapter_id`. The same plan tool accepts `all_goals: true`; omitting `chapter_id` selects the whole manuscript. Ask Hermes to report the token, selected goals, scope, task counts, and any prerequisite expansion. Stop this turn after preview.
+2. In a new turn, explicitly authorize starting the exact planned goal and scope with its `preview_token`. Ask Hermes to request the next task and report the `run_id`, `task_id`, and task `signature`. End this invocation with the task still outstanding.
 3. In a fresh invocation, give Hermes the `run_id` and tell it to resume the authorized scene analysis. Verify that `next` returns the same task and signature. Ask it to read the issued contract and evidence, following any `next_cursor` until `complete`, then submit a valid result and check the run status. Verify that the run completes and the response cites the revision evidence for Nela using the blue key to open the gate. The fixture has one continuous scene covering both paragraphs.
 
 When testing error handling, try a deliberately invalid submission while the task is outstanding and check that Hermes surfaces Story's `invalid_submission` code. Use a fresh idempotency key for the corrected submission. Check the final result with `story --project <project> --json tasks status <run-id>` and `story --project <project> --json analysis list`.
@@ -48,6 +48,12 @@ Record the Hermes version, negotiated MCP version, task and contract IDs before 
 
 ## Observed result
 
-Hermes Agent v0.23.6 negotiated MCP `2025-11-25` over stdio and discovered all eight tools. For the configured server name `story`, Hermes registers the tools as `mcp__story__story_*`.
+Hermes Agent v0.23.6 negotiated MCP `2025-11-25` over stdio and discovered the original eight tools at the time of this acceptance run. The current server adds seven candidate, author-context, and review reads. For the configured server name `story`, Hermes registers tools as `mcp__story__story_*`.
 
 The host previewed and started the approved chapter, exited with its task outstanding, and resumed with the same task ID and signature in a fresh process. Hermes surfaced `invalid_submission`, then submitted the corrected result and reported a completed run. The Story CLI confirmed one published candidate. The model identified the blue key and cited the exact paragraph, paragraph revision, and source revision for the gate opening.
+
+## Full-manuscript workflow
+
+For a full-book run, ask Hermes to call `story_compile_plan` with `all_goals: true` and no `chapter_id`. Review the reported goal list, chapter counts, task counts, and any required expansion before authorizing a start. In a later turn, authorize `story_compile_start` with the same options and exact token. Hermes then processes one task at a time through `story_tasks_next`, every page of `story_tasks_read`, and schema-validated `story_tasks_submit`; it resumes with the saved run ID and checks `story_tasks_status` until completion. Candidate selection and review decisions remain separate author actions.
+
+The seven-chapter full-manuscript flow is covered by the in-memory MCP integration test. Live full-book use through an active Hermes session has not yet been recorded as a host acceptance run.
