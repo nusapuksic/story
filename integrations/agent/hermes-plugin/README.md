@@ -1,22 +1,13 @@
 # Story analysis for Hermes
 
-This portable Agent Plugins package bundles the Story analysis skill and a local stdio MCP
-configuration. Install a Story release binary and make `story` available on the executable search
-path before enabling the package.
+This portable Agent Plugins package bundles the Story analysis skill and a local stdio MCP definition. In this repository it is distributed inside the Story release archive at `integrations/agent/hermes-plugin`.
 
-The packaged MCP server binds to `${PLUGIN_DATA}/project`. Prepare that project with the Story
-CLI, or add a same-name `mcp_servers.story` entry to Hermes `config.yaml` with an explicit Story
-binary and project path. Hermes gives a same-name native server entry precedence over the package
-entry, which is useful when working with an existing project. Keep the project path absolute.
+For the guided Windows installation, including binary checksum verification and MCP setup, see [`../SETUP.md`](../SETUP.md). For a disposable project and the recorded one-chapter acceptance run, see [`../hermes.md`](../hermes.md).
 
-This package asks Hermes to mark the Story server `untrusted`. In the installed Hermes version,
-every Story tool call requires user approval, including calls annotated read-only. Other hosts
-ignore this Hermes-specific trust setting and must apply their own approval policy.
+To install the package from an extracted release archive, copy this directory to `$HERMES_HOME/plugins/story-analysis` (or `~/.hermes/plugins/story-analysis` when `HERMES_HOME` is unset), then run:
 
-Publish the package in a Git repository, then install it using
-`hermes plugins install owner/repository --no-enable`, inspect it with
-`hermes plugins list`, then enable it with `hermes plugins enable story-analysis`. The package
-skill is namespaced by Hermes as `story-analysis:story-analysis`.
+```text
+hermes plugins enable story-analysis
+```
 
-For a complete disposable-project walkthrough and verified host version, see
-[`../hermes.md`](../hermes.md).
+The skill is namespaced as `story-analysis:story-analysis`. The package MCP definition uses the `story` executable on `PATH` and `${PLUGIN_DATA}/project`. A same-name `mcp_servers.story` entry in Hermes config takes precedence; use it to point at a specific Story binary and manuscript project. Keep the package's `untrusted` setting so Hermes asks before every Story tool call.

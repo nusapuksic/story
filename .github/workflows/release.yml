@@ -64,8 +64,8 @@ jobs:
             rm -rf "$stage"
             mkdir -p "$stage"
             cp README.md LICENSE "$stage/"
-            mkdir -p "$stage/integrations/agent/skills"
-            cp -R integrations/agent/skills/story-analysis "$stage/integrations/agent/skills/"
+            mkdir -p "$stage/integrations"
+            cp -R integrations/agent "$stage/integrations/"
 
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
               go build -trimpath -ldflags="-s -w -X main.version=${version}" \
@@ -93,7 +93,8 @@ jobs:
 
           cat > "$notes_file" <<EOF
           Story ${tag} release: provider-free host-agent workflow, durable
-          `story.sqlite`, and the packaged `story-analysis` skill.
+          `story.sqlite`, the packaged `story-analysis` skill and Hermes plugin,
+          plus the Hermes setup guide and bootstrap script.
 
           ## Verification
 

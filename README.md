@@ -64,12 +64,14 @@ compatible `compile status` command reports legacy model-artifact counts.
 A local stdio MCP server supports all six analysis goals across chapter or
 whole-manuscript scope. Plans bind the approved goal and scope to sequential,
 resumable tasks with paged evidence; candidate, author-context, and review
-records have separate bounded read tools. Initialize and import the project
-with the CLI first, then follow the [Hermes walkthrough](integrations/agent/hermes.md).
-The portable Hermes plugin package is at
+records have separate bounded read tools. For Hermes installation, start with
+the [setup guide](integrations/agent/SETUP.md); the
+[Hermes walkthrough](integrations/agent/hermes.md) covers a disposable
+acceptance exercise. The portable plugin package is at
 [integrations/agent/hermes-plugin](integrations/agent/hermes-plugin/README.md).
-Candidate selection, author-context updates, review decisions, live full-book
-Hermes acceptance, and release gates remain separate work.
+Candidate selection, author-context updates, and review decisions remain
+separate author actions. Live full-book use through an active Hermes session
+has not yet been recorded as a host acceptance run.
 
 ---
 
