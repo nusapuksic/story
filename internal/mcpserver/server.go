@@ -12,11 +12,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/nusapuksic/story/internal/analysis"
+	"github.com/nusapuksic/story/internal/authorcontext"
+	"github.com/nusapuksic/story/internal/candidate"
 	"github.com/nusapuksic/story/internal/manuscriptrepo"
 	"github.com/nusapuksic/story/internal/pathpolicy"
 	"github.com/nusapuksic/story/internal/project"
 	"github.com/nusapuksic/story/internal/recovery"
 	"github.com/nusapuksic/story/internal/retrieval"
+	"github.com/nusapuksic/story/internal/review"
 	"github.com/nusapuksic/story/internal/reviewlog"
 	"github.com/nusapuksic/story/internal/store"
 	"github.com/nusapuksic/story/internal/workspace"
@@ -54,6 +57,16 @@ func newServer(ws *workspace.Service) *mcp.Server {
 	addTool(server, "story_tasks_read", "Read an issued scene analysis task. Read its first-page contract and all pages of exact historical evidence before submitting.", true, tools.read)
 	addTool(server, "story_tasks_submit", "Submit a result for the issued task. Retries must reuse the exact original submission_json string and idempotency key.", false, tools.submit)
 	addTool(server, "story_tasks_status", "Read a known scene analysis run's status and task counts without issuing work.", true, tools.status)
+	candidates := candidateTools{workspace: ws}
+	addTool(server, "story_analysis_list", "List bounded candidate summaries with freshness and selection status. Follow next_cursor when present.", true, candidates.list)
+	addTool(server, "story_analysis_show", "Read one bounded candidate including its exact source evidence and independent review status.", true, candidates.show)
+	addTool(server, "story_analysis_compare", "Compare two candidates on deterministic factual fields. This does not rank their literary quality.", true, candidates.compare)
+	author := authorTools{workspace: ws}
+	addTool(server, "story_author_context_list", "Read a bounded page of the author's declarations. These records describe intent and rules, not manuscript evidence.", true, author.list)
+	addTool(server, "story_author_context_history", "Read a bounded immutable history page for one author declaration.", true, author.history)
+	reviews := reviewTools{workspace: ws}
+	addTool(server, "story_review_list", "List bounded review summaries with exact base hashes and revisions. Use these values when requesting an author decision.", true, reviews.list)
+	addTool(server, "story_review_show", "Read one bounded review record and its current status before an author decision.", true, reviews.show)
 	return server
 }
 
@@ -167,6 +180,14 @@ func classifyError(err error, readOnly bool) problem {
 		return problem{Code: "invalid_cursor", Message: "This cursor does not match the requested page. Restart without a cursor."}
 	case errors.Is(err, retrieval.ErrStaleCursor):
 		return problem{Code: "stale_cursor", Message: "The evidence changed. Restart without a cursor."}
+	case errors.Is(err, candidate.ErrNotFound), errors.Is(err, authorcontext.ErrNotFound):
+		return problem{Code: "not_found", Message: "Story could not find the requested record in this project."}
+	case errors.Is(err, review.ErrConflict):
+		return problem{Code: "conflict", Message: "The review base or revision changed. Read the current review record again."}
+	case errors.Is(err, authorcontext.ErrInvalidCursor):
+		return problem{Code: "invalid_cursor", Message: "This author-history cursor does not match the request. Restart without a cursor."}
+	case errors.Is(err, authorcontext.ErrStaleCursor):
+		return problem{Code: "stale_cursor", Message: "Author context changed. Restart without a cursor."}
 	case errors.Is(err, analysis.ErrStalePlan):
 		return problem{Code: "stale_plan", Message: "The approved preview changed. Read a fresh preview and confirm its scope."}
 	case errors.Is(err, analysis.ErrOperationIncomplete):

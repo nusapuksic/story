@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "story": {
+      "type": "stdio",
+      "command": "story",
+      "args": ["--project", "${PLUGIN_DATA}/project", "mcp", "serve"]
+    }
+  }
+}

@@ -60,7 +60,12 @@ The embedded provider/Ollaya runtime has been removed. Historical settings and
 prompt files remain provenance; project opening never probes or upgrades them.
 Use `analysis list` and `tasks status <run-id>` for current analysis. The
 compatible `compile status` command reports legacy model-artifact counts.
-MCP transport and final release completion remain future work.
+
+A local stdio MCP server supports chapter-scoped scene analysis and read-only
+inspection of candidates, author context, and reviews. Initialize and import
+the project with the CLI first, then follow the [Hermes walkthrough](integrations/agent/hermes.md).
+The portable Hermes plugin package is at [integrations/agent/hermes-plugin](integrations/agent/hermes-plugin/README.md).
+Write workflows beyond the scene-analysis task flow and release acceptance remain in progress.
 
 ---
 

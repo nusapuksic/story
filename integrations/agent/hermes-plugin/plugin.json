@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "story-analysis",
+  "version": "0.2.0",
+  "description": "Analyze a Story manuscript through its local MCP server and workflow skill.",
+  "license": "MIT",
+  "homepage": "https://github.com/nusapuksic/story",
+  "extensions": {
+    "com.nousresearch.hermes": {
+      "servers": {
+        "story": {
+          "trust": "untrusted"
+        }
+      }
+    }
+  }
+}
